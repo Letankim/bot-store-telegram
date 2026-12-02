@@ -10,8 +10,27 @@ pub async fn list_active_products(pool: &PgPool) -> Result<Vec<PartnerProduct>, 
     let rows = sqlx::query_as::<_, PartnerProduct>(
         "SELECT * FROM partner_products
          WHERE is_active = TRUE
-         ORDER BY category_sort ASC, COALESCE(category_name, '') ASC, external_id ASC",
+         ORDER BY provider_code ASC, category_sort ASC,
+                  CASE WHEN stock > 0 THEN 0 ELSE 1 END,
+                  product_position ASC, external_id ASC, name ASC",
     )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn list_active_products_by_provider(
+    pool: &PgPool,
+    provider_code: &str,
+) -> Result<Vec<PartnerProduct>, AppError> {
+    let rows = sqlx::query_as::<_, PartnerProduct>(
+        "SELECT * FROM partner_products
+         WHERE provider_code = $1 AND is_active = TRUE
+         ORDER BY category_sort ASC,
+                  CASE WHEN stock > 0 THEN 0 ELSE 1 END,
+                  product_position ASC, name ASC",
+    )
+    .bind(provider_code)
     .fetch_all(pool)
     .await?;
     Ok(rows)
@@ -20,8 +39,25 @@ pub async fn list_active_products(pool: &PgPool) -> Result<Vec<PartnerProduct>, 
 pub async fn list_all_products(pool: &PgPool) -> Result<Vec<PartnerProduct>, AppError> {
     let rows = sqlx::query_as::<_, PartnerProduct>(
         "SELECT * FROM partner_products
-         ORDER BY category_sort ASC, COALESCE(category_name, '') ASC, external_id ASC",
+         ORDER BY provider_code ASC, category_sort ASC,
+                  CASE WHEN stock > 0 THEN 0 ELSE 1 END,
+                  product_position ASC, external_id ASC, name ASC",
     )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn list_all_products_by_provider(
+    pool: &PgPool,
+    provider_code: &str,
+) -> Result<Vec<PartnerProduct>, AppError> {
+    let rows = sqlx::query_as::<_, PartnerProduct>(
+        "SELECT * FROM partner_products
+         WHERE provider_code = $1
+         ORDER BY category_sort ASC, product_position ASC, external_id ASC, name ASC",
+    )
+    .bind(provider_code)
     .fetch_all(pool)
     .await?;
     Ok(rows)
@@ -38,19 +74,6 @@ pub async fn find_product_by_id(
     Ok(row)
 }
 
-pub async fn find_product_by_external_id(
-    pool: &PgPool,
-    external_id: i64,
-) -> Result<Option<PartnerProduct>, AppError> {
-    let row = sqlx::query_as::<_, PartnerProduct>(
-        "SELECT * FROM partner_products WHERE external_id = $1",
-    )
-    .bind(external_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row)
-}
-
 pub async fn count_products(pool: &PgPool) -> Result<i64, AppError> {
     let row: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM partner_products")
         .fetch_one(pool)
@@ -58,18 +81,37 @@ pub async fn count_products(pool: &PgPool) -> Result<i64, AppError> {
     Ok(row.0)
 }
 
+pub async fn count_products_by_provider(
+    pool: &PgPool,
+    provider_code: &str,
+) -> Result<i64, AppError> {
+    let row: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM partner_products WHERE provider_code = $1")
+            .bind(provider_code)
+            .fetch_one(pool)
+            .await?;
+    Ok(row.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn upsert_synced_product(
     pool: &PgPool,
+    provider_code: &str,
     external_id: i64,
+    external_key: &str,
     name: &str,
     description: &str,
     product_type: &str,
     emoji: &str,
     image_url: Option<&str>,
+    category_id: Option<&str>,
     category_name: Option<&str>,
     category_emoji: Option<&str>,
     category_sort: i32,
+    product_position: i32,
+    delivery_mode: &str,
+    is_upgrade_account: bool,
+    requires_customer_email: bool,
     partner_price_vnd: i64,
     default_markup_vnd: i64,
     stock: i32,
@@ -77,35 +119,49 @@ pub async fn upsert_synced_product(
     let sell_price_default = partner_price_vnd.saturating_add(default_markup_vnd);
     let row = sqlx::query_as::<_, PartnerProduct>(
         "INSERT INTO partner_products (
-            external_id, name, description, product_type, emoji, image_url,
-            category_name, category_emoji, category_sort,
+            provider_code, external_id, external_key, name, description, product_type, emoji, image_url,
+            category_id, category_name, category_emoji, category_sort, product_position,
+            delivery_mode, is_upgrade_account, requires_customer_email,
             partner_price_vnd, sell_price_vnd, stock, last_synced_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
-         ON CONFLICT (external_id) DO UPDATE SET
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NOW())
+         ON CONFLICT (provider_code, external_key) DO UPDATE SET
+            external_id = EXCLUDED.external_id,
             name = EXCLUDED.name,
             description = EXCLUDED.description,
             product_type = EXCLUDED.product_type,
             emoji = EXCLUDED.emoji,
             image_url = EXCLUDED.image_url,
+            category_id = EXCLUDED.category_id,
             category_name = EXCLUDED.category_name,
             category_emoji = EXCLUDED.category_emoji,
             category_sort = EXCLUDED.category_sort,
+            product_position = EXCLUDED.product_position,
+            delivery_mode = EXCLUDED.delivery_mode,
+            is_upgrade_account = EXCLUDED.is_upgrade_account,
+            requires_customer_email = EXCLUDED.requires_customer_email,
             partner_price_vnd = EXCLUDED.partner_price_vnd,
-            sell_price_vnd = EXCLUDED.partner_price_vnd + COALESCE(partner_products.custom_markup_vnd, $13),
+            sell_price_vnd = EXCLUDED.partner_price_vnd + COALESCE(partner_products.custom_markup_vnd, $20),
             stock = EXCLUDED.stock,
             last_synced_at = NOW(),
             updated_at = NOW()
          RETURNING *",
     )
+    .bind(provider_code)
     .bind(external_id)
+    .bind(external_key.trim())
     .bind(name.trim())
     .bind(description.trim())
     .bind(product_type.trim())
     .bind(emoji.trim())
     .bind(image_url)
+    .bind(category_id)
     .bind(category_name)
     .bind(category_emoji)
     .bind(category_sort)
+    .bind(product_position)
+    .bind(delivery_mode.trim())
+    .bind(is_upgrade_account)
+    .bind(requires_customer_email)
     .bind(partner_price_vnd)
     .bind(sell_price_default)
     .bind(stock.max(0))
@@ -217,6 +273,8 @@ pub async fn create_order_tx(
     user_id: Uuid,
     product: &PartnerProduct,
     quantity: i32,
+    initial_status: &str,
+    customer_email: Option<&str>,
 ) -> Result<PartnerOrder, AppError> {
     let total_partner_cost = product.partner_price_vnd.saturating_mul(i64::from(quantity));
     let total_sell_price = product.sell_price_vnd.saturating_mul(i64::from(quantity));
@@ -224,16 +282,20 @@ pub async fn create_order_tx(
 
     let order = sqlx::query_as::<_, PartnerOrder>(
         "INSERT INTO partner_orders (
-            order_code, user_id, partner_product_id, external_product_id, product_name,
-            quantity, unit_partner_price_vnd, unit_sell_price_vnd,
+            order_code, user_id, partner_product_id, provider_code,
+            external_product_id, external_product_key, customer_email,
+            product_name, quantity, unit_partner_price_vnd, unit_sell_price_vnd,
             total_partner_cost_vnd, total_sell_price_vnd, profit_vnd, status
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'PROCESSING')
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          RETURNING *",
     )
     .bind(order_code)
     .bind(user_id)
     .bind(product.id)
+    .bind(&product.provider_code)
     .bind(product.external_id)
+    .bind(&product.external_key)
+    .bind(customer_email.map(str::trim).filter(|s| !s.is_empty()))
     .bind(&product.name)
     .bind(quantity)
     .bind(product.partner_price_vnd)
@@ -241,10 +303,64 @@ pub async fn create_order_tx(
     .bind(total_partner_cost)
     .bind(total_sell_price)
     .bind(profit)
+    .bind(initial_status)
     .fetch_one(&mut **tx)
     .await?;
 
     Ok(order)
+}
+
+pub async fn find_order_by_id(
+    pool: &PgPool,
+    order_id: Uuid,
+) -> Result<Option<PartnerOrder>, AppError> {
+    let row = sqlx::query_as::<_, PartnerOrder>("SELECT * FROM partner_orders WHERE id = $1")
+        .bind(order_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row)
+}
+
+pub async fn mark_order_processing(
+    pool: &PgPool,
+    order_id: Uuid,
+) -> Result<PartnerOrder, AppError> {
+    let updated = sqlx::query_as::<_, PartnerOrder>(
+        "UPDATE partner_orders
+         SET status = 'PROCESSING',
+             error_note = NULL,
+             updated_at = NOW()
+         WHERE id = $1 AND status IN ('PENDING', 'PROCESSING')
+         RETURNING *",
+    )
+    .bind(order_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::Conflict("Đơn hàng không ở trạng thái chờ để đẩy API.".to_string())
+    })?;
+    Ok(updated)
+}
+
+pub async fn mark_order_error_note(
+    pool: &PgPool,
+    order_id: Uuid,
+    restore_status: &str,
+    error_note: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE partner_orders
+         SET status = $1,
+             error_note = $2,
+             updated_at = NOW()
+         WHERE id = $3",
+    )
+    .bind(restore_status)
+    .bind(error_note)
+    .bind(order_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn mark_order_completed(
@@ -254,6 +370,7 @@ pub async fn mark_order_completed(
     quantity: i32,
     items_encrypted: &[u8],
     nonce: &[u8],
+    upstream_order_code: Option<&str>,
 ) -> Result<PartnerOrder, AppError> {
     let mut tx = pool.begin().await?;
     let order = sqlx::query_as::<_, PartnerOrder>(
@@ -261,12 +378,15 @@ pub async fn mark_order_completed(
          SET status = 'COMPLETED',
              items_encrypted = $1,
              nonce = $2,
+             upstream_order_code = COALESCE($3, upstream_order_code),
+             error_note = NULL,
              updated_at = NOW()
-         WHERE id = $3
+         WHERE id = $4
          RETURNING *",
     )
     .bind(items_encrypted)
     .bind(nonce)
+    .bind(upstream_order_code)
     .bind(order_id)
     .fetch_one(&mut *tx)
     .await?;
@@ -298,13 +418,16 @@ pub async fn mark_order_refunded_tx(
          SET status = 'REFUNDED',
              error_note = $1,
              updated_at = NOW()
-         WHERE id = $2
+         WHERE id = $2 AND status IN ('PENDING', 'PROCESSING')
          RETURNING *",
     )
     .bind(error_note)
     .bind(order_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| {
+        AppError::Conflict("Đơn hàng đã được hoàn tiền hoặc đã hoàn tất trước đó.".to_string())
+    })?;
 
     sqlx::query(
         "UPDATE partner_products

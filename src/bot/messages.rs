@@ -437,6 +437,8 @@ pub fn partner_product_card(product: &PartnerProduct, support_handle: &str) -> S
     };
     let type_label = if product.product_type.eq_ignore_ascii_case("key") {
         "Key kích hoạt"
+    } else if product.requires_customer_email || product.delivery_mode == "add_mail" {
+        "Nâng cấp chính chủ theo Email"
     } else {
         "Tài khoản giao tự động"
     };
@@ -449,7 +451,7 @@ pub fn partner_product_card(product: &PartnerProduct, support_handle: &str) -> S
          📊 Đã bán: <b>{}</b>\n\n\
          <blockquote>✏️ <b>Mô tả:</b>\n\
          {desc_block}</blockquote>\n\n\
-         ⚡ Giao hàng tự động ngay lập tức 24/7.\n\
+         ⚡ Xử lý nhanh chóng &amp; bảo mật 24/7.\n\
          🛟 Hỗ trợ: {}",
         format_safe_telegram_html(&product.name, support_handle),
         format_vnd(product.sell_price_vnd),

@@ -205,6 +205,46 @@
       grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
       gap: 18px;
     }
+    .filter-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .server-tabs, .cat-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 0.83rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .pill-btn:hover { background: var(--surface-soft); color: var(--text); }
+    .pill-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
+    }
+    .pill-cat.active {
+      background: #0f172a;
+      border-color: #0f172a;
+      color: #fff;
+      box-shadow: none;
+    }
     .plan-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -488,7 +528,14 @@
 
     <!-- PANE 1: UNIFIED PRODUCTS -->
     <section id="pane-products" class="pane active">
-      <div class="card-title" style="margin-bottom:12px;"><i class="bx bx-store" style="color:var(--primary);"></i> Danh sách sản phẩm</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <div class="card-title" style="margin-bottom:0;"><i class="bx bx-store" style="color:var(--primary);"></i> Danh sách sản phẩm</div>
+        <input id="webSearchInput" type="text" placeholder="Tìm tên sản phẩm hoặc danh mục..." style="min-width:240px;max-width:340px;padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface);font-size:0.86rem;" oninput="renderWebCatalog()" />
+      </div>
+      <div class="filter-bar">
+        <div id="webServerTabs" class="server-tabs"></div>
+        <div id="webCategoryPills" class="cat-pills" style="display:none;"></div>
+      </div>
       <div id="plansGrid" class="plans-grid">
         <div class="card">Đang tải danh sách sản phẩm...</div>
       </div>
@@ -708,6 +755,11 @@
         <label>Số lượng muốn mua (Kho hiện có: <strong id="pbStock">0</strong>)</label>
         <input id="pbQtyInput" type="number" min="1" max="20" value="1" oninput="updatePartnerBuyTotal()" />
       </div>
+      <div id="pbEmailWrap" class="form-group" style="display:none;">
+        <label id="pbEmailLabel">Địa chỉ Email cần kích hoạt / nâng cấp</label>
+        <textarea id="pbEmailInput" rows="2" placeholder="tenban@gmail.com"></textarea>
+        <div class="hint" id="pbEmailHint">Nhập đúng địa chỉ Gmail cần nâng cấp chính chủ.</div>
+      </div>
       <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:10px;background:var(--primary-soft);margin-bottom:14px;">
         <span style="font-size:0.86rem;font-weight:600;">Tổng thanh toán:</span>
         <strong id="pbTotalPrice" style="font-size:1.1rem;color:var(--primary);">-- đ</strong>
@@ -737,8 +789,13 @@
   <div id="toast" class="toast"><i class="bx bx-info-circle"></i> <span id="toastText"></span></div>
 
   <script>
+    let catalogServers = [];
     let catalogPlans = [];
     let catalogPartnerProducts = [];
+    let selectedWebServer = 0; // 0 = Tất cả, 1/2/3 = Server 1/2/3
+    let selectedWebCategory = "";
+    let webCategoriesList = [];
+    const partnerOrderItemsMap = {};
     let storeSettings = null;
     let currentUser = null;
     let selectedPlan = null;
@@ -898,6 +955,7 @@
     async function loadCatalog() {
       const json = await webApi("/api/v1/web/catalog");
       if (!json.success) return;
+      catalogServers = (json.data.servers || []).filter(s => s.visible);
       catalogPlans = json.data.plans || [];
       catalogPartnerProducts = json.data.partner_products || [];
       storeSettings = json.data.settings;
@@ -917,13 +975,107 @@
           .join("");
       }
 
+      if (selectedWebServer !== 0 && !catalogServers.some(s => s.server_number === selectedWebServer)) {
+        selectedWebServer = 0;
+        selectedWebCategory = "";
+      }
+
+      renderWebServerTabs();
+      renderWebCategoryPills();
+      renderWebCatalog();
+    }
+
+    function selectWebServer(srvNum) {
+      selectedWebServer = srvNum;
+      selectedWebCategory = "";
+      renderWebServerTabs();
+      renderWebCategoryPills();
+      renderWebCatalog();
+    }
+
+    function selectWebCategoryByIdx(idx) {
+      selectedWebCategory = idx < 0 ? "" : (webCategoriesList[idx]?.name || "");
+      renderWebCategoryPills();
+      renderWebCatalog();
+    }
+
+    function renderWebServerTabs() {
+      const box = document.getElementById("webServerTabs");
+      if (!box) return;
+      const total = catalogPlans.length + catalogPartnerProducts.length;
+      if (!catalogServers.length) {
+        box.innerHTML = "";
+        return;
+      }
+      const tabs = [
+        `<button class="pill-btn ${selectedWebServer === 0 ? 'active' : ''}" onclick="selectWebServer(0)"><i class="bx bx-layer"></i> Tất cả (${total})</button>`,
+        ...catalogServers.map(s => {
+          const ic = s.server_number === 1 ? "bx-bolt-circle" : s.server_number === 2 ? "bx-rocket" : "bx-shopping-bag";
+          return `<button class="pill-btn ${selectedWebServer === s.server_number ? 'active' : ''}" onclick="selectWebServer(${s.server_number})"><i class="bx ${ic}"></i> ${esc(s.label)} (${s.product_count})</button>`;
+        })
+      ];
+      box.innerHTML = tabs.join("");
+    }
+
+    function renderWebCategoryPills() {
+      const box = document.getElementById("webCategoryPills");
+      if (!box) return;
+      if (selectedWebServer === 1) {
+        box.style.display = "none";
+        return;
+      }
+      const pool = selectedWebServer === 0
+        ? catalogPartnerProducts
+        : catalogPartnerProducts.filter(p => p.server_number === selectedWebServer);
+      const cats = [];
+      const seen = new Set();
+      pool.forEach(p => {
+        if (p.category_name && !seen.has(p.category_name)) {
+          seen.add(p.category_name);
+          cats.push({ name: p.category_name, emoji: p.category_emoji || "" });
+        }
+      });
+      if (!cats.length) {
+        webCategoriesList = [];
+        box.style.display = "none";
+        return;
+      }
+      webCategoriesList = cats;
+      box.style.display = "flex";
+      const allBtn = `<button class="pill-btn pill-cat ${selectedWebCategory === '' ? 'active' : ''}" onclick="selectWebCategoryByIdx(-1)">Tất cả danh mục</button>`;
+      const catBtns = cats.map((c, idx) =>
+        `<button class="pill-btn pill-cat ${selectedWebCategory === c.name ? 'active' : ''}" onclick="selectWebCategoryByIdx(${idx})">${c.emoji ? esc(c.emoji) + ' ' : ''}${esc(c.name)}</button>`
+      );
+      box.innerHTML = allBtn + catBtns.join("");
+    }
+
+    function renderWebCatalog() {
       const grid = document.getElementById("plansGrid");
-      if (!catalogPlans.length && !catalogPartnerProducts.length) {
-        grid.innerHTML = '<div class="card">Hiện chưa có sản phẩm nào đang mở bán.</div>';
+      const supportHandle = (storeSettings && storeSettings.support_handle) || "@kim12ad";
+      const q = (document.getElementById("webSearchInput")?.value || "").trim().toLowerCase();
+
+      const srvLabelMap = {};
+      catalogServers.forEach(s => { srvLabelMap[s.server_number] = s.label; });
+
+      const visiblePlans = (selectedWebServer === 0 || selectedWebServer === 1) && !selectedWebCategory
+        ? catalogPlans.filter(p => !q || `${p.name} ${p.description_note}`.toLowerCase().includes(q))
+        : [];
+
+      const visiblePartners = selectedWebServer === 1
+        ? []
+        : catalogPartnerProducts.filter(p => {
+            if (selectedWebServer !== 0 && p.server_number !== selectedWebServer) return false;
+            if (selectedWebCategory && p.category_name !== selectedWebCategory) return false;
+            if (q && !`${p.name} ${p.category_name || ""} ${p.description || ""}`.toLowerCase().includes(q)) return false;
+            return true;
+          });
+
+      if (!visiblePlans.length && !visiblePartners.length) {
+        grid.innerHTML = '<div class="card">Không tìm thấy sản phẩm nào phù hợp.</div>';
         return;
       }
 
-      const planCards = catalogPlans.map(p => {
+      const planCards = visiblePlans.map(p => {
         const badge = p.is_maintenance
           ? '<span class="badge badge-warn"><i class="bx bx-wrench"></i> Đang bảo trì</span>'
           : (p.available_stock > 0
@@ -936,6 +1088,8 @@
             ? '<i class="bx bx-cart-add"></i> Mua ngay'
             : '<i class="bx bx-x-circle"></i> Tạm hết hàng');
 
+        const srvTag = srvLabelMap[1] || "Server 1";
+
         return `
           <div class="plan-card">
             <div>
@@ -945,6 +1099,7 @@
               </div>
               <div class="plan-price">${fmtVnd(p.price_vnd)}</div>
               <div class="plan-meta">
+                <span><i class="bx bx-server"></i> ${esc(srvTag)}</span>
                 <span><i class="bx bx-package"></i> Kho: <strong>${p.available_stock}</strong></span>
                 <span><i class="bx bx-cart-alt"></i> Đã bán: <strong>${p.sold_count}</strong></span>
               </div>
@@ -957,7 +1112,7 @@
         `;
       });
 
-      const instantCards = catalogPartnerProducts.map(p => {
+      const instantCards = visiblePartners.map(p => {
         const badge = p.is_maintenance
           ? '<span class="badge badge-warn"><i class="bx bx-wrench"></i> Đang bảo trì</span>'
           : (p.stock > 0
@@ -968,6 +1123,7 @@
           : (p.stock > 0
             ? '<i class="bx bx-cart-add"></i> Mua ngay'
             : '<i class="bx bx-x-circle"></i> Tạm hết hàng');
+        const srvTag = srvLabelMap[p.server_number] || `Server ${p.server_number}`;
         return `
           <div class="plan-card">
             <div>
@@ -977,11 +1133,12 @@
               </div>
               <div class="plan-price">${fmtVnd(p.sell_price_vnd)}</div>
               <div class="plan-meta">
+                <span><i class="bx bx-server"></i> ${esc(srvTag)}</span>
                 ${p.category_name ? `<span><i class="bx bx-folder"></i> ${esc(p.category_name)}</span>` : ''}
                 <span><i class="bx bx-package"></i> Kho: <strong>${p.stock}</strong></span>
                 <span><i class="bx bx-cart-alt"></i> Đã bán: <strong>${p.sold_count}</strong></span>
               </div>
-              <div class="plan-desc">${linkifySupportHtml(p.description || "Giao sản phẩm tự động ngay lập tức sau khi thanh toán.", supportHandle)}</div>
+              <div class="plan-desc">${linkifySupportHtml(p.description || "Xử lý nhanh chóng & bảo mật 24/7.", supportHandle)}</div>
             </div>
             <button class="btn ${p.is_maintenance ? 'btn-ghost' : 'btn-primary'}" style="width:100%;" onclick="clickBuyPartnerProduct('${p.id}')" ${!p.is_maintenance && p.stock <= 0 ? 'disabled' : ''}>
               ${btnLabel}
@@ -1015,6 +1172,10 @@
       const qtyEl = document.getElementById("pbQtyInput");
       qtyEl.value = 1;
       qtyEl.max = Math.min(20, Math.max(1, p.stock));
+
+      const needsEmail = !!(p.requires_customer_email || p.delivery_mode === "add_mail");
+      document.getElementById("pbEmailWrap").style.display = needsEmail ? "block" : "none";
+      document.getElementById("pbEmailInput").value = "";
       updatePartnerBuyTotal();
       document.getElementById("partnerBuyModal").classList.add("open");
     }
@@ -1031,25 +1192,45 @@
       const low = currentUser.balance_vnd < total;
       document.getElementById("pbLowBalBox").style.display = low ? "block" : "none";
       document.getElementById("pbSubmitBtn").disabled = low;
+      const emailHint = document.getElementById("pbEmailHint");
+      if (emailHint) {
+        emailHint.textContent = qty > 1
+          ? `Nhập ${qty} địa chỉ Gmail cần nâng cấp (mỗi email 1 dòng).`
+          : "Nhập đúng địa chỉ Gmail cần nâng cấp chính chủ.";
+      }
     }
 
     async function submitPartnerBuy() {
       if (!selectedPartnerProduct) return;
       const qty = Math.max(1, Math.min(20, Number(document.getElementById("pbQtyInput").value || 1)));
+      const needsEmail = !!(selectedPartnerProduct.requires_customer_email || selectedPartnerProduct.delivery_mode === "add_mail");
+      const customerEmail = document.getElementById("pbEmailInput").value.trim();
+      if (needsEmail && !customerEmail) {
+        return showToast("Vui lòng nhập địa chỉ Email nhận kích hoạt!");
+      }
       const btn = document.getElementById("pbSubmitBtn");
       btn.disabled = true;
       const json = await webApi("/api/v1/web/partner-orders", {
         method: "POST",
-        body: JSON.stringify({ product_id: selectedPartnerProduct.id, quantity: qty })
+        body: JSON.stringify({
+          product_id: selectedPartnerProduct.id,
+          quantity: qty,
+          customer_email: customerEmail || null
+        })
       });
       btn.disabled = false;
       if (!json.success) return showToast(json.message || "Mua hàng thất bại");
-      showToast(`Mua thành công đơn #${json.data.order.order_code}!`);
+      showToast(json.message || `Mua thành công đơn #${json.data.order.order_code}!`);
       closePartnerBuyModal();
       await loadMe();
       await loadCatalog();
       switchPane("orders");
       loadMyPartnerOrders();
+    }
+
+    function copyPartnerOrderItem(itemKey) {
+      const val = partnerOrderItemsMap[itemKey];
+      if (val) copyText(val);
     }
 
     async function loadMyPartnerOrders() {
@@ -1064,12 +1245,19 @@
       }
       box.innerHTML = orders.map(o => {
         const badgeCls = o.status === "COMPLETED" ? "badge-ok" : o.status === "REFUNDED" ? "badge-err" : "badge-warn";
-        const itemsHtml = (o.items || []).map(it => `
-          <div class="code-box">
-            <span>${esc(it)}</span>
-            <button class="btn btn-ghost" onclick="copyText('${esc(it)}')"><i class="bx bx-copy"></i></button>
-          </div>
-        `).join("");
+        const itemsHtml = (o.items || []).map((it, idx) => {
+          const itemKey = `${o.id}_${idx}`;
+          partnerOrderItemsMap[itemKey] = it;
+          return `
+            <div class="code-box">
+              <span>${esc(it)}</span>
+              <button class="btn btn-ghost" onclick="copyPartnerOrderItem('${itemKey}')"><i class="bx bx-copy"></i></button>
+            </div>
+          `;
+        }).join("");
+        const pendingNote = o.status === "PENDING"
+          ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--warn-soft);color:var(--warn);font-size:0.82rem;">⏳ Đang chờ quản trị viên xử lý — kết quả sẽ hiển thị tại đây và qua Telegram ngay khi hoàn tất.</div>`
+          : "";
         return `
           <div class="item-row">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
@@ -1080,6 +1268,8 @@
               <strong style="color:var(--primary);">${fmtVnd(o.total_sell_price_vnd)}</strong>
             </div>
             <div style="font-size:0.85rem;">Sản phẩm: <strong>${esc(o.product_name)}</strong> × ${o.quantity}</div>
+            ${o.customer_email ? `<div style="font-size:0.8rem;color:var(--muted);margin-top:3px;">Email nhận kích hoạt: <code>${esc(o.customer_email)}</code></div>` : ""}
+            ${pendingNote}
             ${itemsHtml}
             <div style="font-size:0.75rem;color:var(--muted);margin-top:6px;">${new Date(o.created_at).toLocaleString("vi-VN")}</div>
           </div>

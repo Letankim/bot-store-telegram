@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use teloxide::{prelude::*, types::ParseMode};
 use uuid::Uuid;
 
@@ -8,11 +10,50 @@ use crate::{
         },
         keyboards, messages,
     },
-    domain::wallet::format_vnd,
+    domain::{partner_shop::PartnerProduct, wallet::format_vnd},
     repo::{partner_repo, plan_repo, settings_repo, user_repo, wallet_repo},
     services::{partner_shop_service, payos_service::CheckPaymentStatus},
     state::SharedState,
 };
+
+struct CategoryBucket {
+    sort: i32,
+    emoji: String,
+    name: String,
+    products: Vec<PartnerProduct>,
+}
+
+fn group_products_by_category(products: Vec<PartnerProduct>) -> Vec<CategoryBucket> {
+    let mut map: HashMap<String, CategoryBucket> = HashMap::new();
+    for p in products {
+        let raw_cat = p
+            .category_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("SẢN PHẨM KHÁC");
+        let key = raw_cat.to_uppercase();
+        let em = p
+            .category_emoji
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| partner_shop_service::emoji_for_category(raw_cat));
+        let entry = map.entry(key).or_insert_with(|| CategoryBucket {
+            sort: p.category_sort,
+            emoji: em.to_string(),
+            name: raw_cat.to_string(),
+            products: Vec::new(),
+        });
+        if p.category_sort < entry.sort {
+            entry.sort = p.category_sort;
+        }
+        entry.products.push(p);
+    }
+    let mut buckets: Vec<CategoryBucket> = map.into_values().collect();
+    buckets.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.name.cmp(&b.name)));
+    buckets
+}
 
 pub async fn handle_callback(
     bot: Bot,
@@ -32,29 +73,202 @@ pub async fn handle_callback(
 
     if data == "back:home" {
         state.awaiting_deposit_amount.write().await.remove(&telegram_id);
+        state.awaiting_partner_email.write().await.remove(&telegram_id);
         send_home_menu(&bot, chat_id, telegram_id, &q.from.first_name, &state).await?;
         return Ok(());
     }
 
     if data == "back:plans" {
         state.awaiting_deposit_amount.write().await.remove(&telegram_id);
+        state.awaiting_partner_email.write().await.remove(&telegram_id);
         handle_show_plans(&bot, chat_id, &state).await?;
         return Ok(());
     }
 
     if data == "pshop:list" {
         state.awaiting_deposit_amount.write().await.remove(&telegram_id);
+        state.awaiting_partner_email.write().await.remove(&telegram_id);
         handle_show_partner_shop(&bot, chat_id, &state).await?;
         return Ok(());
     }
 
+    if data == "srv:1" {
+        state.awaiting_deposit_amount.write().await.remove(&telegram_id);
+        state.awaiting_partner_email.write().await.remove(&telegram_id);
+        let settings = settings_repo::get_settings(&state.pool).await.ok();
+        if settings.as_ref().map(|s| !s.server1_visible).unwrap_or(false) {
+            bot.send_message(chat_id, "🔧 Server này hiện đang tạm đóng hoặc bảo trì.")
+                .reply_markup(keyboards::back_to_home_keyboard())
+                .await?;
+            return Ok(());
+        }
+        let plans = plan_repo::list_active_plans(&state.pool).await.unwrap_or_default();
+        if plans.is_empty() {
+            bot.send_message(chat_id, "Hiện chưa có sản phẩm nào ở Server này.")
+                .reply_markup(keyboards::back_to_home_keyboard())
+                .await?;
+            return Ok(());
+        }
+        let srv_label = settings
+            .map(|s| s.server1_label)
+            .unwrap_or_else(|| "Server 1".to_string());
+        bot.send_message(
+            chat_id,
+            format!(
+                "⚡ <b>{} — DANH SÁCH SẢN PHẨM</b>\n👇 Chọn sản phẩm bạn muốn xem chi tiết:",
+                messages::escape_html(&srv_label)
+            ),
+        )
+        .parse_mode(ParseMode::Html)
+        .reply_markup(keyboards::server1_plans_keyboard(&plans))
+        .await?;
+        return Ok(());
+    }
+
+    if data == "srv:2" || data == "srv:3" {
+        state.awaiting_deposit_amount.write().await.remove(&telegram_id);
+        state.awaiting_partner_email.write().await.remove(&telegram_id);
+        let is_s2 = data == "srv:2";
+        let provider_code = if is_s2 { "altivox" } else { "partner_v1" };
+        let provider_short = if is_s2 { "s2" } else { "s3" };
+
+        let settings = settings_repo::get_settings(&state.pool).await.ok();
+        let is_visible = settings
+            .as_ref()
+            .map(|s| if is_s2 { s.server2_visible } else { s.server3_visible })
+            .unwrap_or(true);
+        let srv_label = settings
+            .as_ref()
+            .map(|s| {
+                if is_s2 {
+                    s.server2_label.clone()
+                } else {
+                    s.server3_label.clone()
+                }
+            })
+            .unwrap_or_else(|| if is_s2 { "Server 2".into() } else { "Server 3".into() });
+
+        if !is_visible {
+            bot.send_message(
+                chat_id,
+                format!("🔧 <b>{}</b> hiện đang tạm đóng hoặc bảo trì.", messages::escape_html(&srv_label)),
+            )
+            .parse_mode(ParseMode::Html)
+            .reply_markup(keyboards::back_to_home_keyboard())
+            .await?;
+            return Ok(());
+        }
+
+        let products = partner_repo::list_active_products_by_provider(&state.pool, provider_code)
+            .await
+            .unwrap_or_default();
+        if products.is_empty() {
+            bot.send_message(chat_id, "Hiện chưa có sản phẩm nào trong Server này.")
+                .reply_markup(keyboards::back_to_home_keyboard())
+                .await?;
+            return Ok(());
+        }
+
+        let buckets = group_products_by_category(products);
+        let cat_buttons: Vec<(String, String)> = buckets
+            .iter()
+            .map(|b| (b.emoji.clone(), b.name.clone()))
+            .collect();
+
+        bot.send_message(
+            chat_id,
+            format!(
+                "🛍️ <b>{} — DANH MỤC SẢN PHẨM</b>\n👇 Bấm chọn danh mục bạn muốn mua:",
+                messages::escape_html(&srv_label)
+            ),
+        )
+        .parse_mode(ParseMode::Html)
+        .reply_markup(keyboards::partner_categories_grid_keyboard(
+            provider_short,
+            &cat_buttons,
+        ))
+        .await?;
+        return Ok(());
+    }
+
+    if let Some(rest) = data.strip_prefix("pcat:") {
+        state.awaiting_deposit_amount.write().await.remove(&telegram_id);
+        state.awaiting_partner_email.write().await.remove(&telegram_id);
+        let mut parts = rest.split(':');
+        let (Some(p_short), Some(idx_str), Some(page_str)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return Ok(());
+        };
+        let (Ok(cat_idx), Ok(page)) = (idx_str.parse::<usize>(), page_str.parse::<usize>()) else {
+            return Ok(());
+        };
+        let is_s2 = p_short == "s2";
+        let provider_code = if is_s2 { "altivox" } else { "partner_v1" };
+        let settings = settings_repo::get_settings(&state.pool).await.ok();
+        let is_visible = settings
+            .as_ref()
+            .map(|s| if is_s2 { s.server2_visible } else { s.server3_visible })
+            .unwrap_or(true);
+        if !is_visible {
+            bot.send_message(chat_id, "🔧 Server này hiện đang tạm đóng hoặc bảo trì.")
+                .reply_markup(keyboards::back_to_home_keyboard())
+                .await?;
+            return Ok(());
+        }
+
+        let products = partner_repo::list_active_products_by_provider(&state.pool, provider_code)
+            .await
+            .unwrap_or_default();
+        let buckets = group_products_by_category(products);
+        let Some(bucket) = buckets.get(cat_idx) else {
+            bot.send_message(chat_id, "⚠️ Danh mục không còn tồn tại.")
+                .reply_markup(keyboards::back_to_home_keyboard())
+                .await?;
+            return Ok(());
+        };
+
+        let in_stock_count = bucket.products.iter().filter(|p| p.stock > 0).count();
+        bot.send_message(
+            chat_id,
+            format!(
+                "{} <b>{}</b> ({} sản phẩm • <b>{}</b> còn hàng)\n👇 Chọn sản phẩm để xem chi tiết &amp; giá:",
+                bucket.emoji,
+                messages::escape_html(&bucket.name),
+                bucket.products.len(),
+                in_stock_count
+            ),
+        )
+        .parse_mode(ParseMode::Html)
+        .reply_markup(keyboards::partner_category_products_keyboard(
+            p_short,
+            cat_idx,
+            &bucket.products,
+            page,
+        ))
+        .await?;
+        return Ok(());
+    }
+
     if let Some(pid_str) = data.strip_prefix("pprod:") {
+        state.awaiting_partner_email.write().await.remove(&telegram_id);
         if let Ok(product_id) = Uuid::parse_str(pid_str) {
             if let Ok(Some(product)) = partner_repo::find_product_by_id(&state.pool, product_id).await {
-                let support_handle = settings_repo::get_settings(&state.pool)
-                    .await
+                let settings = settings_repo::get_settings(&state.pool).await.ok();
+                let is_s2 = product.provider_code == "altivox";
+                let server_visible = settings
+                    .as_ref()
+                    .map(|s| if is_s2 { s.server2_visible } else { s.server3_visible })
+                    .unwrap_or(true);
+                if !server_visible {
+                    bot.send_message(chat_id, "🔧 Server này hiện đang tạm đóng hoặc bảo trì.")
+                        .reply_markup(keyboards::back_to_home_keyboard())
+                        .await?;
+                    return Ok(());
+                }
+                let support_handle = settings
                     .map(|s| s.support_handle)
-                    .unwrap_or_else(|_| state.config.support_handle.clone());
+                    .unwrap_or_else(|| state.config.support_handle.clone());
                 let card = messages::partner_product_card(&product, &support_handle);
                 bot.send_message(chat_id, card)
                     .parse_mode(ParseMode::Html)
@@ -83,6 +297,19 @@ pub async fn handle_callback(
                 .await?;
             return Ok(());
         };
+
+        let settings = settings_repo::get_settings(&state.pool).await.ok();
+        let is_s2 = product.provider_code == "altivox";
+        let server_visible = settings
+            .as_ref()
+            .map(|s| if is_s2 { s.server2_visible } else { s.server3_visible })
+            .unwrap_or(true);
+        if !server_visible {
+            bot.send_message(chat_id, "🔧 Server này hiện đang tạm đóng hoặc bảo trì.")
+                .reply_markup(keyboards::back_to_home_keyboard())
+                .await?;
+            return Ok(());
+        }
 
         if product.is_maintenance {
             let text = messages::partner_product_maintenance_message(&product);
@@ -121,7 +348,6 @@ pub async fn handle_callback(
 
         if balance < total_price {
             let missing = total_price - balance;
-            let settings = settings_repo::get_settings(&state.pool).await.ok();
             let min_deposit = settings.as_ref().map(|s| s.min_deposit_vnd).unwrap_or(10_000);
             let quick_amounts = settings
                 .as_ref()
@@ -150,39 +376,98 @@ pub async fn handle_callback(
             return Ok(());
         }
 
+        if product.requires_customer_email || product.delivery_mode == "add_mail" {
+            state
+                .awaiting_partner_email
+                .write()
+                .await
+                .insert(telegram_id, (product_id, qty));
+            let line_hint = if qty > 1 {
+                format!("(Gửi <b>{qty} địa chỉ email</b>, mỗi email 1 dòng)")
+            } else {
+                "(Ví dụ: <code>tenban@gmail.com</code>)".to_string()
+            };
+            let prompt = format!(
+                "📧 <b>Sản phẩm nâng cấp trực tiếp qua Email</b>\n\n\
+                 • Sản phẩm: <b>{}</b> x{qty}\n\
+                 • Số tiền thanh toán: <b>{} đ</b>\n\
+                 • Số dư ví hiện tại: <b>{} đ</b>\n\n\
+                 👇 Vui lòng <b>nhập địa chỉ Email</b> muốn kích hoạt gửi ngay tại đây {}:",
+                messages::escape_html(&product.name),
+                format_vnd(total_price),
+                format_vnd(balance),
+                line_hint,
+            );
+            bot.send_message(chat_id, prompt)
+                .parse_mode(ParseMode::Html)
+                .reply_markup(keyboards::back_to_home_keyboard())
+                .await?;
+            return Ok(());
+        }
+
         let _ = bot
-            .send_message(chat_id, "⏳ Đang xuất kho giao hàng tự động, vui lòng đợi vài giây...")
+            .send_message(chat_id, "⏳ Đang xuất kho giao hàng, vui lòng đợi vài giây...")
             .await;
 
-        match partner_shop_service::purchase_partner_product(&state, user, product_id, qty).await {
+        let support_handle = settings
+            .as_ref()
+            .map(|s| s.support_handle.as_str())
+            .unwrap_or(state.config.support_handle.as_str());
+        let support_link = messages::render_support_link_html(support_handle);
+
+        match partner_shop_service::purchase_partner_product(&state, user, product_id, qty, None).await {
             Ok(outcome) => {
-                let items_block = outcome
-                    .items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, item)| format!("{}. <code>{}</code>", i + 1, messages::escape_html(item)))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let text = format!(
-                    "🎉 <b>MUA HÀNG THÀNH CÔNG!</b>\n\n\
-                     • Mã đơn: <code>{}</code>\n\
-                     • Sản phẩm: <b>{}</b> x{}\n\
-                     • Đã thanh toán: <b>{} đ</b>\n\
-                     • Số dư còn lại: <b>{} đ</b>\n\n\
-                     🔑 <b>Thông tin sản phẩm (chạm để copy):</b>\n\
-                     {}\n\n\
-                     ✅ Cảm ơn bạn đã ủng hộ!",
-                    outcome.order.order_code,
-                    messages::escape_html(&outcome.order.product_name),
-                    outcome.order.quantity,
-                    format_vnd(outcome.order.total_sell_price_vnd),
-                    format_vnd(outcome.remaining_balance_vnd),
-                    items_block,
-                );
-                bot.send_message(chat_id, text)
-                    .parse_mode(ParseMode::Html)
-                    .reply_markup(keyboards::back_to_home_keyboard())
-                    .await?;
+                if outcome.is_pending_manual {
+                    let text = format!(
+                        "⏳ <b>ĐẶT ĐƠN HÀNG THÀNH CÔNG!</b>\n\n\
+                         • Mã đơn: <code>{}</code>\n\
+                         • Sản phẩm: <b>{}</b> x{}\n\
+                         • Đã thanh toán: <b>{} đ</b>\n\
+                         • Số dư còn lại: <b>{} đ</b>\n\n\
+                         📌 Đơn hàng đã được chuyển cho quản trị viên xử lý. Bạn sẽ nhận được thông báo ngay khi hoàn tất!\n\
+                         🛟 Hỗ trợ: {}",
+                        outcome.order.order_code,
+                        messages::escape_html(&outcome.order.product_name),
+                        outcome.order.quantity,
+                        format_vnd(outcome.order.total_sell_price_vnd),
+                        format_vnd(outcome.remaining_balance_vnd),
+                        support_link,
+                    );
+                    bot.send_message(chat_id, text)
+                        .parse_mode(ParseMode::Html)
+                        .reply_markup(keyboards::back_to_home_keyboard())
+                        .await?;
+                } else {
+                    let items_block = outcome
+                        .items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| format!("{}. <code>{}</code>", i + 1, messages::escape_html(item)))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let text = format!(
+                        "🎉 <b>MUA HÀNG THÀNH CÔNG!</b>\n\n\
+                         • Mã đơn: <code>{}</code>\n\
+                         • Sản phẩm: <b>{}</b> x{}\n\
+                         • Đã thanh toán: <b>{} đ</b>\n\
+                         • Số dư còn lại: <b>{} đ</b>\n\n\
+                         🔑 <b>Thông tin sản phẩm (chạm để copy):</b>\n\
+                         {}\n\n\
+                         ✅ Cảm ơn bạn đã ủng hộ!\n\
+                         🛟 Hỗ trợ: {}",
+                        outcome.order.order_code,
+                        messages::escape_html(&outcome.order.product_name),
+                        outcome.order.quantity,
+                        format_vnd(outcome.order.total_sell_price_vnd),
+                        format_vnd(outcome.remaining_balance_vnd),
+                        items_block,
+                        support_link,
+                    );
+                    bot.send_message(chat_id, text)
+                        .parse_mode(ParseMode::Html)
+                        .reply_markup(keyboards::back_to_home_keyboard())
+                        .await?;
+                }
             }
             Err(err) => {
                 bot.send_message(chat_id, format!("❌ {err}"))
@@ -215,13 +500,20 @@ pub async fn handle_callback(
     }
 
     if let Some(plan_id_str) = data.strip_prefix("plan:") {
+        state.awaiting_partner_email.write().await.remove(&telegram_id);
         if let Ok(plan_id) = Uuid::parse_str(plan_id_str) {
+            let settings = settings_repo::get_settings(&state.pool).await.ok();
+            if settings.as_ref().map(|s| !s.server1_visible).unwrap_or(false) {
+                bot.send_message(chat_id, "🔧 Server này hiện đang tạm đóng hoặc bảo trì.")
+                    .reply_markup(keyboards::back_to_home_keyboard())
+                    .await?;
+                return Ok(());
+            }
             if let Ok(Some(plan)) = plan_repo::find_by_id(&state.pool, plan_id).await {
                 let guide_url = state.config.guide_url(Some(plan_id_str));
-                let support_handle = settings_repo::get_settings(&state.pool)
-                    .await
+                let support_handle = settings
                     .map(|s| s.support_handle)
-                    .unwrap_or_else(|_| state.config.support_handle.clone());
+                    .unwrap_or_else(|| state.config.support_handle.clone());
                 let card = messages::gemini_plan_card(&plan, &guide_url, &support_handle);
                 bot.send_message(chat_id, card)
                     .parse_mode(ParseMode::Html)

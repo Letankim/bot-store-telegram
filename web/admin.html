@@ -962,14 +962,139 @@
         </div>
       </section>
 
-      <!-- PANE 3.5: PARTNER SHOP API & AUTO-SYNC -->
+      <!-- PANE 3.5: MULTI-SERVER PARTNER SHOPS & AUTO-SYNC -->
       <section id="pane-partner-shop" class="pane">
+        <!-- CARD 1: SERVER VISIBILITY CONTROL -->
         <div class="card">
           <div class="card-head">
-            <div class="card-title"><i class="bx bx-sync"></i> Cấu hình Đồng bộ tự động &amp; Shop đối tác</div>
+            <div class="card-title"><i class="bx bx-server"></i> Điều khiển Mở / Đóng Server hiển thị cho khách hàng</div>
+            <button class="btn btn-primary btn-sm" onclick="syncAllSourcesNow(this)"><i class="bx bx-sync"></i> Đồng bộ tất cả nguồn ngay</button>
+          </div>
+          <p style="font-size:0.82rem;color:var(--muted);margin-bottom:14px;">
+            Khách hàng trên Bot Telegram &amp; Website chỉ nhìn thấy tên <strong>Server 1 / Server 2 / Server 3</strong> — không bao giờ hiển thị tên hay đường dẫn đối tác.
+          </p>
+          <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr));">
+            <div class="item-row" style="margin-bottom:0;">
+              <div style="font-weight:700;margin-bottom:8px;color:#60a5fa;"><i class="bx bx-bolt-circle"></i> Server 1 (Kích hoạt / Thủ công)</div>
+              <div class="form-group" style="margin-bottom:10px;">
+                <label>Trạng thái Server 1</label>
+                <select id="srv1Visible" style="width:100%;">
+                  <option value="true">Đang MỞ BÁN cho khách</option>
+                  <option value="false">Đang ĐÓNG (ẩn khỏi Bot &amp; Web)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Tên hiển thị cho khách</label>
+                <input id="srv1Label" type="text" value="Server 1" placeholder="Server 1" />
+              </div>
+            </div>
+
+            <div class="item-row" style="margin-bottom:0;">
+              <div style="font-weight:700;margin-bottom:8px;color:#34d399;"><i class="bx bx-rocket"></i> Server 2 (Nguồn API nội bộ mới)</div>
+              <div class="form-group" style="margin-bottom:10px;">
+                <label>Trạng thái Server 2</label>
+                <select id="srv2Visible" style="width:100%;">
+                  <option value="true">Đang MỞ BÁN cho khách</option>
+                  <option value="false">Đang ĐÓNG (ẩn khỏi Bot &amp; Web)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Tên hiển thị cho khách</label>
+                <input id="srv2Label" type="text" value="Server 2" placeholder="Server 2" />
+              </div>
+            </div>
+
+            <div class="item-row" style="margin-bottom:0;">
+              <div style="font-weight:700;margin-bottom:8px;color:#fbbf24;"><i class="bx bx-shopping-bag"></i> Server 3 (Nguồn đối tác mở rộng)</div>
+              <div class="form-group" style="margin-bottom:10px;">
+                <label>Trạng thái Server 3</label>
+                <select id="srv3Visible" style="width:100%;">
+                  <option value="true">Đang MỞ BÁN cho khách</option>
+                  <option value="false">Đang ĐÓNG (ẩn khỏi Bot &amp; Web)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Tên hiển thị cho khách</label>
+                <input id="srv3Label" type="text" value="Server 3" placeholder="Server 3" />
+              </div>
+            </div>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;">
+            <button class="btn btn-ok" onclick="saveServersVisibility()">
+              <i class="bx bx-save"></i> Lưu trạng thái đóng/mở Server
+            </button>
+          </div>
+        </div>
+
+        <!-- CARD 2: SERVER 2 CONFIG (api.altivoxai.com) -->
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title"><i class="bx bx-rocket"></i> Cấu hình Server 2 (Nguồn API mới — mặc định lời +70.000 đ)</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-ghost" onclick="loadPartnerShopBalance(true)"><i class="bx bx-wallet"></i> Kiểm tra số dư</button>
-              <button id="psSyncBtn" class="btn btn-primary" onclick="syncAllSourcesNow(this)"><i class="bx bx-sync"></i> Đồng bộ ngay (API + Bot)</button>
+              <button class="btn btn-ghost" onclick="loadSource2Balance(true)"><i class="bx bx-wallet"></i> Kiểm tra số dư Server 2</button>
+              <button id="s2SyncBtn" class="btn btn-primary" onclick="syncSource2Now(this)"><i class="bx bx-sync"></i> Đồng bộ Server 2 ngay</button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="form-group">
+              <label><i class="bx bx-globe"></i> Base URL API Server 2</label>
+              <input id="s2BaseUrl" type="text" placeholder="https://api.altivoxai.com/api/v1" />
+            </div>
+            <div class="form-group">
+              <label><i class="bx bx-key"></i> API Key Server 2 (X-Source-Api-Key)</label>
+              <input id="s2ApiKey" type="password" placeholder="isk_..." />
+              <div class="form-hint">Dán key <code>isk_...</code> vào đây — lưu bảo mật trong PostgreSQL, không lộ ra ngoài.</div>
+            </div>
+            <div class="form-group">
+              <label><i class="bx bx-trending-up"></i> Mức lời mặc định Server 2 (VND)</label>
+              <input id="s2MarkupVnd" type="number" min="0" step="1000" value="70000" />
+              <div class="form-hint">Mặc định <strong>+70.000 đ</strong> (có thể chỉnh từng sản phẩm ở bảng bên dưới).</div>
+            </div>
+            <div class="form-group">
+              <label><i class="bx bx-transfer-alt"></i> Xử lý đơn hàng Server 2 khi khách thanh toán</label>
+              <select id="s2OrderMode" style="width:100%;">
+                <option value="auto">Tự động mua qua API ngay sau khi khách thanh toán</option>
+                <option value="manual">Đưa vào chờ PENDING để Admin tự xử lý</option>
+              </select>
+              <div class="form-hint">Chọn <strong>PENDING</strong> nếu bạn muốn tự duyệt/kiểm tra trước khi đẩy API hoặc giao thủ công.</div>
+            </div>
+            <div class="form-group">
+              <label><i class="bx bx-power-off"></i> Tự động đồng bộ Server 2 định kỳ</label>
+              <select id="s2Enabled" style="width:100%;">
+                <option value="true">Bật (tự động cập nhật danh mục, giá &amp; tồn kho)</option>
+                <option value="false">Tắt (chỉ đồng bộ khi Admin bấm nút)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label><i class="bx bx-time-five"></i> Chu kỳ đồng bộ Server 2 (giây)</label>
+              <input id="s2SyncInterval" type="number" min="30" step="30" value="180" />
+            </div>
+            <div class="form-group">
+              <label><i class="bx bx-bell"></i> Tự báo khách khi Server 2 đổi giá / lên kho</label>
+              <select id="s2NotifyChanges" style="width:100%;">
+                <option value="true">Bật (gửi Telegram khi giảm giá / có hàng mới)</option>
+                <option value="false">Tắt (chỉ cập nhật giá &amp; kho âm thầm)</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="s2BalanceBox" style="display:none;margin-top:12px;" class="code-line"></div>
+
+          <div style="margin-top:16px;display:flex;justify-content:flex-end;">
+            <button class="btn btn-ok" onclick="saveSource2Settings()">
+              <i class="bx bx-save"></i> Lưu cấu hình Server 2 &amp; cập nhật giá
+            </button>
+          </div>
+        </div>
+
+        <!-- CARD 3: SERVER 3 & TELETHON AUTO-SYNC CONFIG -->
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title"><i class="bx bx-sync"></i> Cấu hình Server 3 &amp; Bot đối tác (Telethon)</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-ghost" onclick="loadPartnerShopBalance(true)"><i class="bx bx-wallet"></i> Kiểm tra số dư Server 3</button>
+              <button id="psSyncBtn" class="btn btn-primary" onclick="syncAllSourcesNow(this)"><i class="bx bx-sync"></i> Đồng bộ ngay (Tất cả)</button>
             </div>
           </div>
 
@@ -985,12 +1110,18 @@
             <div class="form-group">
               <label><i class="bx bx-link"></i> URL Worker Auto-Sync (tùy chọn — để trống dùng chung server này)</label>
               <input id="psWorkerUrl" type="text" placeholder="Để trống = dùng Auto-Sync tích hợp sẵn chung server này" />
-              <div class="form-hint">Chỉ cần thêm 4 biến <code>TG_API_ID</code>, <code>TG_API_HASH</code>, <code>TG_STRING_SESSION</code>, <code>PARTNER_BOT_USERNAMES</code> ngay trên Render hiện tại — không cần tạo service thứ 2!</div>
             </div>
             <div class="form-group">
-              <label><i class="bx bx-trending-up"></i> Giá chênh lệch / lời mặc định mỗi sản phẩm (VND)</label>
+              <label><i class="bx bx-trending-up"></i> Mức lời mặc định Server 3 (VND)</label>
               <input id="psMarkupVnd" type="number" min="0" step="1000" value="30000" />
-              <div class="form-hint">Mặc định <strong>+30.000 đ</strong>. Áp dụng cho cả Bot đối tác &amp; API đối tác — khách chỉ thấy giá bán cuối cùng.</div>
+              <div class="form-hint">Mặc định <strong>+30.000 đ</strong> cho sản phẩm Server 3.</div>
+            </div>
+            <div class="form-group">
+              <label><i class="bx bx-transfer-alt"></i> Xử lý đơn hàng Server 3 khi khách thanh toán</label>
+              <select id="psOrderMode" style="width:100%;">
+                <option value="auto">Tự động mua qua API ngay sau khi khách thanh toán</option>
+                <option value="manual">Đưa vào chờ PENDING để Admin tự xử lý</option>
+              </select>
             </div>
             <div class="form-group">
               <label><i class="bx bx-bell"></i> Tự thông báo khách khi đổi giá / lên kho</label>
@@ -1000,25 +1131,23 @@
               </select>
             </div>
             <div class="form-group">
-              <label><i class="bx bx-globe"></i> Base URL API Shop đối tác</label>
+              <label><i class="bx bx-globe"></i> Base URL API Server 3</label>
               <input id="psBaseUrl" type="text" placeholder="https://telebot.aidesign.io.vn/api/partner-api" />
             </div>
             <div class="form-group">
-              <label><i class="bx bx-key"></i> API Key đối tác (X-API-Key)</label>
-              <input id="psApiKey" type="password" placeholder="Nhập API Key đối tác..." />
-              <div class="form-hint">Lưu bảo mật trong PostgreSQL, tuyệt đối không lộ ra phía khách hàng.</div>
+              <label><i class="bx bx-key"></i> API Key Server 3 (X-API-Key)</label>
+              <input id="psApiKey" type="password" placeholder="Nhập API Key Server 3..." />
             </div>
             <div class="form-group">
-              <label><i class="bx bx-power-off"></i> Tự động đồng bộ API định kỳ</label>
+              <label><i class="bx bx-power-off"></i> Tự động đồng bộ API Server 3 định kỳ</label>
               <select id="psEnabled" style="width:100%;">
                 <option value="true">Bật (tự động gọi API cập nhật giá &amp; tồn kho)</option>
                 <option value="false">Tắt (chỉ đồng bộ API khi Admin bấm nút)</option>
               </select>
             </div>
             <div class="form-group">
-              <label><i class="bx bx-time-five"></i> Chu kỳ tự động đồng bộ API (giây)</label>
+              <label><i class="bx bx-time-five"></i> Chu kỳ tự động đồng bộ API Server 3 (giây)</label>
               <input id="psSyncInterval" type="number" min="30" step="30" value="180" />
-              <div class="form-hint">Mặc định 180 giây (3 phút/lần), tối thiểu 30 giây.</div>
             </div>
           </div>
 
@@ -1026,22 +1155,43 @@
 
           <div style="margin-top:16px;display:flex;justify-content:flex-end;">
             <button class="btn btn-ok" onclick="savePartnerShopSettings()">
-              <i class="bx bx-save"></i> Lưu cấu hình &amp; cập nhật giá bán
+              <i class="bx bx-save"></i> Lưu cấu hình Server 3 &amp; cập nhật giá bán
             </button>
           </div>
         </div>
 
+        <!-- CARD 4: SYNCED PRODUCTS TABLE -->
         <div class="card">
           <div class="card-head">
-            <div class="card-title"><i class="bx bx-grid-alt"></i> Danh sách sản phẩm đồng bộ từ API Shop đối tác</div>
+            <div class="card-title"><i class="bx bx-grid-alt"></i> Danh sách sản phẩm đồng bộ (Server 2 &amp; Server 3)</div>
             <button class="btn btn-ghost" onclick="loadPartnerShopProducts()"><i class="bx bx-refresh"></i> Tải lại</button>
+          </div>
+          <div class="table-toolbar">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;flex:1;min-width:240px;">
+              <select id="psFilterServer" onchange="renderPartnerProductsTable()">
+                <option value="">Tất cả Server</option>
+                <option value="altivox">Server 2</option>
+                <option value="partner_v1">Server 3</option>
+              </select>
+              <select id="psFilterCategory" onchange="renderPartnerProductsTable()">
+                <option value="">Tất cả Danh mục</option>
+              </select>
+              <select id="psFilterStock" onchange="renderPartnerProductsTable()">
+                <option value="">Tất cả tồn kho</option>
+                <option value="in">Chỉ còn hàng (&gt;0)</option>
+                <option value="out">Đang hết hàng (=0)</option>
+              </select>
+              <input id="psSearchInput" type="text" placeholder="Tìm tên sản phẩm..." style="min-width:210px;flex:1;max-width:300px;" oninput="renderPartnerProductsTable()" />
+            </div>
+            <div id="psProdCountLabel" style="font-size:0.82rem;color:var(--muted);">-- sản phẩm</div>
           </div>
           <div id="psProductsList" style="font-size:0.88rem;color:var(--muted);">Chưa có sản phẩm nào được đồng bộ qua API.</div>
         </div>
 
+        <!-- CARD 5: SYNCED PARTNER ORDERS TABLE -->
         <div class="card">
           <div class="card-head">
-            <div class="card-title"><i class="bx bx-receipt"></i> Đơn hàng Shop đối tác gần nhất (doanh thu &amp; lợi nhuận)</div>
+            <div class="card-title"><i class="bx bx-receipt"></i> Đơn hàng Server 2 &amp; Server 3 gần nhất (doanh thu, lợi nhuận &amp; xử lý)</div>
             <button class="btn btn-ghost" onclick="loadPartnerShopOrders()"><i class="bx bx-refresh"></i> Tải lại</button>
           </div>
           <div id="psOrdersList" style="font-size:0.88rem;color:var(--muted);">Đang tải...</div>
@@ -1463,6 +1613,44 @@
     </div>
   </div>
 
+  <!-- COMPLETE PARTNER ORDER MANUAL MODAL -->
+  <div id="completePartnerOrderModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('completePartnerOrderModal')">
+    <div class="modal-box" style="max-width:520px;">
+      <div class="card-head" style="margin-bottom:14px;">
+        <div class="card-title"><i class="bx bx-check-double" style="color:#34d399;"></i> <span>Bàn giao đơn hàng thủ công</span></div>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('completePartnerOrderModal')"><i class="bx bx-x"></i> Đóng</button>
+      </div>
+      <div id="cpoSummary" style="font-size:0.84rem;color:var(--muted);margin-bottom:12px;"></div>
+      <div class="form-group">
+        <label>Nội dung tài khoản / key / kết quả kích hoạt gửi cho khách (mỗi dòng 1 mục)</label>
+        <textarea id="cpoDeliveredText" rows="5" placeholder="email@example.com | matkhau&#10;hoặc: Đã add Family vào Gmail thành công!"></textarea>
+      </div>
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn btn-ghost" onclick="closeModal('completePartnerOrderModal')">Hủy</button>
+        <button id="cpoSubmitBtn" class="btn btn-ok" onclick="submitCompletePartnerOrder()"><i class="bx bx-send"></i> Hoàn tất &amp; gửi khách</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- REFUND PARTNER ORDER MODAL -->
+  <div id="refundPartnerOrderModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('refundPartnerOrderModal')">
+    <div class="modal-box" style="max-width:480px;">
+      <div class="card-head" style="margin-bottom:14px;">
+        <div class="card-title"><i class="bx bx-undo" style="color:#f87171;"></i> <span>Hoàn tiền 100% đơn hàng</span></div>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('refundPartnerOrderModal')"><i class="bx bx-x"></i> Đóng</button>
+      </div>
+      <div id="rpoSummary" style="font-size:0.84rem;color:var(--muted);margin-bottom:12px;"></div>
+      <div class="form-group">
+        <label>Lý do hoàn tiền gửi cho khách</label>
+        <textarea id="rpoReasonInput" rows="3" placeholder="Sản phẩm tạm hết hàng hoặc không thể xử lý."></textarea>
+      </div>
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn btn-ghost" onclick="closeModal('refundPartnerOrderModal')">Hủy</button>
+        <button id="rpoSubmitBtn" class="btn btn-danger" onclick="submitRefundPartnerOrder()"><i class="bx bx-undo"></i> Xác nhận hoàn 100%</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"><i class="bx bx-info-circle"></i> <span id="toastText"></span></div>
 
   <script>
@@ -1474,10 +1662,13 @@
     const ordersById = {};
     const plansById = {};
     const partnerProdsById = {};
+    const partnerOrdersById = {};
     let allPlans = [];
+    let allPartnerProducts = [];
     let latestSettings = null;
     let activePlanId = null;
     let activePartnerProdId = null;
+    let pendingPartnerOrderId = null;
     let pendingAdjust = { userId: null, sign: 1 };
     let pendingRefundOrderId = null;
 
@@ -1601,6 +1792,7 @@
       if (name === "plans") loadPlans();
       if (name === "partner-shop") {
         loadSettings();
+        loadSource2Balance(false);
         loadPartnerShopBalance(false);
         loadPartnerShopProducts();
         loadPartnerShopOrders();
@@ -1815,9 +2007,25 @@
         document.getElementById("cfgSmmAutoRefund").value = String(s.smm_auto_refund_on_fail !== false);
 
         if (document.getElementById("psBaseUrl")) {
+          document.getElementById("srv1Visible").value = String(s.server1_visible !== false);
+          document.getElementById("srv1Label").value = s.server1_label || "Server 1";
+          document.getElementById("srv2Visible").value = String(s.server2_visible !== false);
+          document.getElementById("srv2Label").value = s.server2_label || "Server 2";
+          document.getElementById("srv3Visible").value = String(s.server3_visible !== false);
+          document.getElementById("srv3Label").value = s.server3_label || "Server 3";
+
+          document.getElementById("s2BaseUrl").value = s.source2_base_url || "https://api.altivoxai.com/api/v1";
+          document.getElementById("s2ApiKey").value = s.source2_api_key || "";
+          document.getElementById("s2MarkupVnd").value = s.source2_markup_vnd ?? 70000;
+          document.getElementById("s2OrderMode").value = s.source2_order_mode || "auto";
+          document.getElementById("s2Enabled").value = String(!!s.source2_enabled);
+          document.getElementById("s2SyncInterval").value = s.source2_sync_interval_secs ?? 180;
+          document.getElementById("s2NotifyChanges").value = String(s.source2_notify_changes !== false);
+
           document.getElementById("psBaseUrl").value = s.partner_shop_base_url || "https://telebot.aidesign.io.vn/api/partner-api";
           document.getElementById("psApiKey").value = s.partner_shop_api_key || "";
           document.getElementById("psMarkupVnd").value = s.partner_shop_markup_vnd ?? 30000;
+          document.getElementById("psOrderMode").value = s.partner_shop_order_mode || "auto";
           document.getElementById("psSyncInterval").value = s.partner_shop_sync_interval_secs ?? 180;
           document.getElementById("psEnabled").value = String(!!s.partner_shop_enabled);
           document.getElementById("psNotifyChanges").value = String(s.partner_shop_notify_changes !== false);
@@ -2455,6 +2663,95 @@
       btn.innerHTML = '<i class="bx bx-send"></i> Gửi thông báo tới tất cả khách hàng';
     }
 
+    async function saveServersVisibility() {
+      const payload = {
+        server1_visible: document.getElementById("srv1Visible").value === "true",
+        server1_label: document.getElementById("srv1Label").value.trim() || "Server 1",
+        server2_visible: document.getElementById("srv2Visible").value === "true",
+        server2_label: document.getElementById("srv2Label").value.trim() || "Server 2",
+        server3_visible: document.getElementById("srv3Visible").value === "true",
+        server3_label: document.getElementById("srv3Label").value.trim() || "Server 3"
+      };
+      const json = await apiFetch("/api/v1/admin/servers/visibility", {
+        method: "PUT",
+        body: JSON.stringify(payload)
+      });
+      showToast(json.message);
+      if (json.success) loadSettings();
+    }
+
+    async function saveSource2Settings() {
+      const payload = {
+        source2_base_url: document.getElementById("s2BaseUrl").value.trim() || "https://api.altivoxai.com/api/v1",
+        source2_api_key: document.getElementById("s2ApiKey").value.trim() || null,
+        source2_enabled: document.getElementById("s2Enabled").value === "true",
+        source2_markup_vnd: Number(document.getElementById("s2MarkupVnd").value || 0),
+        source2_sync_interval_secs: Number(document.getElementById("s2SyncInterval").value || 180),
+        source2_notify_changes: document.getElementById("s2NotifyChanges").value === "true",
+        source2_order_mode: document.getElementById("s2OrderMode").value || "auto",
+        server2_visible: document.getElementById("srv2Visible").value === "true",
+        server2_label: document.getElementById("srv2Label").value.trim() || "Server 2"
+      };
+      const json = await apiFetch("/api/v1/admin/source2/settings", {
+        method: "PUT",
+        body: JSON.stringify(payload)
+      });
+      showToast(json.message);
+      if (json.success) {
+        loadSettings();
+        loadSource2Balance(false);
+        loadPartnerShopProducts();
+      }
+    }
+
+    async function loadSource2Balance(showNotify) {
+      const box = document.getElementById("s2BalanceBox");
+      if (!box) return;
+      const json = await apiFetch("/api/v1/admin/source2/balance");
+      if (!json.success) {
+        if (showNotify) {
+          box.style.display = "block";
+          box.textContent = "Lỗi kiểm tra số dư Server 2: " + json.message;
+        }
+        return;
+      }
+      const d = json.data;
+      box.style.display = "block";
+      box.innerHTML = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;width:100%;font-family:Inter,sans-serif;color:var(--text);">
+          <div><span style="color:var(--muted);font-size:0.76rem;">Số dư ví Server 2</span><div style="font-weight:800;color:#34d399;">${fmtVnd(d.balance)} (${escapeAttr(d.currency || "VND")})</div></div>
+          <div><span style="color:var(--muted);font-size:0.76rem;">Connection ID</span><div style="font-weight:700;">${escapeAttr(d.connection_id || "Sẵn sàng")}</div></div>
+        </div>
+      `;
+      if (showNotify) showToast("Đã cập nhật số dư ví Server 2!");
+    }
+
+    async function syncSource2Now(btnEl) {
+      const btn = btnEl || document.getElementById("s2SyncBtn");
+      const origHtml = btn ? btn.innerHTML : "";
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="bx bx-loader-alt bx-spin"></i> Đang đồng bộ Server 2...';
+      }
+      try {
+        const notify = document.getElementById("s2NotifyChanges")?.value === "true";
+        const json = await apiFetch("/api/v1/admin/source2/sync", {
+          method: "POST",
+          body: JSON.stringify({ notify_changes: notify })
+        });
+        showToast(json.message);
+        if (json.success) {
+          loadPartnerShopProducts();
+          loadSource2Balance(false);
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+        }
+      }
+    }
+
     async function savePartnerShopSettings() {
       const payload = {
         partner_shop_base_url: document.getElementById("psBaseUrl").value.trim(),
@@ -2464,7 +2761,10 @@
         partner_shop_sync_interval_secs: Number(document.getElementById("psSyncInterval").value || 180),
         partner_shop_notify_changes: document.getElementById("psNotifyChanges").value === "true",
         auto_sync_worker_url: document.getElementById("psWorkerUrl").value.trim(),
-        telethon_auto_sync: document.getElementById("psTelethonAuto").value === "true"
+        telethon_auto_sync: document.getElementById("psTelethonAuto").value === "true",
+        partner_shop_order_mode: document.getElementById("psOrderMode")?.value || "auto",
+        server3_visible: document.getElementById("srv3Visible") ? document.getElementById("srv3Visible").value === "true" : null,
+        server3_label: document.getElementById("srv3Label") ? document.getElementById("srv3Label").value.trim() : null
       };
       const json = await apiFetch("/api/v1/admin/partner-shop/settings", {
         method: "PUT",
@@ -2493,12 +2793,12 @@
       box.style.display = "block";
       box.innerHTML = `
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;width:100%;font-family:Inter,sans-serif;color:var(--text);">
-          <div><span style="color:var(--muted);font-size:0.76rem;">Tổng số dư mua hàng</span><div style="font-weight:800;color:#34d399;">${fmtVnd(d.balance)}</div></div>
-          <div><span style="color:var(--muted);font-size:0.76rem;">Ví API đối tác</span><div style="font-weight:700;">${fmtVnd(d.api_wallet)}</div></div>
-          <div><span style="color:var(--muted);font-size:0.76rem;">Ví Telegram đối tác</span><div style="font-weight:700;">${fmtVnd(d.telegram_wallet)}</div></div>
+          <div><span style="color:var(--muted);font-size:0.76rem;">Tổng số dư Server 3</span><div style="font-weight:800;color:#34d399;">${fmtVnd(d.balance)}</div></div>
+          <div><span style="color:var(--muted);font-size:0.76rem;">Ví API Server 3</span><div style="font-weight:700;">${fmtVnd(d.api_wallet)}</div></div>
+          <div><span style="color:var(--muted);font-size:0.76rem;">Ví Telegram Server 3</span><div style="font-weight:700;">${fmtVnd(d.telegram_wallet)}</div></div>
         </div>
       `;
-      if (showNotify) showToast("Đã cập nhật số dư ví Shop đối tác!");
+      if (showNotify) showToast("Đã cập nhật số dư ví Server 3!");
     }
 
     async function syncAllSourcesNow(btnEl) {
@@ -2518,6 +2818,7 @@
         if (json.success) {
           loadPlans();
           loadPartnerShopProducts();
+          loadSource2Balance(false);
           loadPartnerShopBalance(false);
         }
       } finally {
@@ -2528,6 +2829,13 @@
       }
     }
 
+    function serverBadgeHtml(providerCode) {
+      if (providerCode === "altivox") {
+        return '<span class="badge" style="background:rgba(16,185,129,0.16);color:#34d399;">Server 2</span>';
+      }
+      return '<span class="badge" style="background:rgba(245,158,11,0.16);color:#fbbf24;">Server 3</span>';
+    }
+
     async function loadPartnerShopProducts() {
       const box = document.getElementById("psProductsList");
       if (!box) return;
@@ -2536,18 +2844,62 @@
         box.innerHTML = `<span class="badge badge-err">${escapeAttr(json.message)}</span>`;
         return;
       }
-      const items = json.data || [];
-      if (!items.length) {
-        box.textContent = "Chưa có sản phẩm nào từ API Shop đối tác (sản phẩm đồng bộ từ Bot đối tác nằm trực tiếp ở tab Sản phẩm).";
+      allPartnerProducts = json.data || [];
+      allPartnerProducts.forEach(p => { partnerProdsById[p.id] = p; });
+
+      const catSel = document.getElementById("psFilterCategory");
+      if (catSel) {
+        const prevCat = catSel.value;
+        const cats = Array.from(new Set(allPartnerProducts.map(p => p.category_name).filter(Boolean))).sort();
+        catSel.innerHTML = '<option value="">Tất cả Danh mục</option>' +
+          cats.map(c => `<option value="${escapeAttr(c)}">${escapeAttr(c)}</option>`).join("");
+        if (cats.includes(prevCat)) catSel.value = prevCat;
+      }
+
+      renderPartnerProductsTable();
+    }
+
+    function renderPartnerProductsTable() {
+      const box = document.getElementById("psProductsList");
+      const countEl = document.getElementById("psProdCountLabel");
+      if (!box) return;
+
+      if (!allPartnerProducts.length) {
+        if (countEl) countEl.textContent = "0 sản phẩm";
+        box.textContent = "Chưa có sản phẩm nào được đồng bộ từ Server 2 / Server 3. Hãy nhập API Key và bấm Đồng bộ ngay.";
         return;
       }
-      items.forEach(p => { partnerProdsById[p.id] = p; });
+
+      const srvF = document.getElementById("psFilterServer")?.value || "";
+      const catF = document.getElementById("psFilterCategory")?.value || "";
+      const stkF = document.getElementById("psFilterStock")?.value || "";
+      const q = (document.getElementById("psSearchInput")?.value || "").trim().toLowerCase();
+
+      const filtered = allPartnerProducts.filter(p => {
+        if (srvF && p.provider_code !== srvF) return false;
+        if (catF && (p.category_name || "") !== catF) return false;
+        if (stkF === "in" && p.stock <= 0) return false;
+        if (stkF === "out" && p.stock > 0) return false;
+        if (q) {
+          const hay = `${p.name || ""} ${p.external_key || ""} ${p.category_name || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (countEl) countEl.textContent = `${filtered.length} / ${allPartnerProducts.length} sản phẩm`;
+      if (!filtered.length) {
+        box.innerHTML = `<div style="padding:18px;text-align:center;color:var(--muted);">Không có sản phẩm nào khớp bộ lọc.</div>`;
+        return;
+      }
+
       box.innerHTML = `
         <div class="data-table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>ID &amp; Sản phẩm</th>
+                <th>Server</th>
+                <th>Sản phẩm &amp; Danh mục</th>
                 <th>Giá gốc</th>
                 <th>Lời</th>
                 <th>Giá bán</th>
@@ -2557,23 +2909,26 @@
               </tr>
             </thead>
             <tbody>
-              ${items.map(p => {
+              ${filtered.map(p => {
                 const profit = p.sell_price_vnd - p.partner_price_vnd;
                 const statusBadge = !p.is_active
                   ? '<span class="badge badge-err">Tạm ẩn</span>'
                   : (p.is_maintenance
                     ? '<span class="badge badge-warn">Bảo trì</span>'
                     : '<span class="badge badge-ok">Đang bán</span>');
+                const shortKey = p.external_key ? (p.external_key.length > 10 ? p.external_key.slice(0, 10) + "…" : p.external_key) : ("#" + p.external_id);
+                const stockColor = p.stock > 0 ? '#f8fafc' : '#f87171';
                 return `
                   <tr>
+                    <td>${serverBadgeHtml(p.provider_code)}</td>
                     <td>
-                      <div class="td-title">#${p.external_id} — ${escapeAttr(p.name)}</div>
-                      <div class="td-sub">${escapeAttr(p.category_name || p.product_type)}</div>
+                      <div class="td-title">${escapeAttr(p.name)}</div>
+                      <div class="td-sub">${escapeAttr(p.category_name || p.product_type)} • ${escapeAttr(shortKey)}${p.requires_customer_email || p.delivery_mode === 'add_mail' ? ' • Cần Email' : ''}</div>
                     </td>
                     <td style="white-space:nowrap;">${fmtVnd(p.partner_price_vnd)}</td>
                     <td style="color:#fbbf24;font-weight:700;white-space:nowrap;">+${fmtVnd(profit)}</td>
                     <td style="color:#34d399;font-weight:800;white-space:nowrap;">${fmtVnd(p.sell_price_vnd)}</td>
-                    <td style="white-space:nowrap;"><strong>${p.stock}</strong> <span style="color:var(--muted);">/ ${p.sold_count}</span></td>
+                    <td style="white-space:nowrap;"><strong style="color:${stockColor};">${p.stock}</strong> <span style="color:var(--muted);">/ ${p.sold_count}</span></td>
                     <td>${statusBadge}</td>
                     <td>
                       <div class="td-actions">
@@ -2595,14 +2950,17 @@
       if (!p) return;
       activePartnerProdId = id;
       const profit = p.sell_price_vnd - p.partner_price_vnd;
-      document.getElementById("ppdTitle").textContent = `#${p.external_id} — ${p.name}`;
+      const srvName = p.provider_code === "altivox" ? "Server 2 (API nội bộ mới)" : "Server 3 (API đối tác)";
+      document.getElementById("ppdTitle").textContent = p.name;
       document.getElementById("ppdBody").innerHTML = `
         <div class="detail-grid">
+          <div class="detail-item"><span>Nguồn Server</span><strong>${srvName}</strong></div>
+          <div class="detail-item"><span>Mã nguồn</span><strong>${escapeAttr(p.external_key || String(p.external_id))}</strong></div>
           <div class="detail-item"><span>Giá gốc đối tác</span><strong>${fmtVnd(p.partner_price_vnd)}</strong></div>
           <div class="detail-item"><span>Lợi nhuận</span><strong style="color:#fbbf24;">+${fmtVnd(profit)} ${p.custom_markup_vnd != null ? "(riêng)" : "(mặc định)"}</strong></div>
           <div class="detail-item"><span>Giá bán ra khách</span><strong style="color:#34d399;">${fmtVnd(p.sell_price_vnd)}</strong></div>
           <div class="detail-item"><span>Kho / Đã bán</span><strong>${p.stock} còn / ${p.sold_count} đã bán</strong></div>
-          <div class="detail-item"><span>Danh mục / Loại</span><strong>${escapeAttr(p.category_name || "Không có")} (${escapeAttr(p.product_type)})</strong></div>
+          <div class="detail-item"><span>Danh mục / Giao hàng</span><strong>${escapeAttr(p.category_name || "Không có")} (${escapeAttr(p.delivery_mode || p.product_type)})</strong></div>
           <div class="detail-item"><span>Đồng bộ gần nhất</span><strong>${new Date(p.last_synced_at).toLocaleString("vi-VN")}</strong></div>
         </div>
         <div style="font-size:0.78rem;color:var(--muted);margin-bottom:6px;font-weight:600;">Mô tả sản phẩm</div>
@@ -2621,7 +2979,8 @@
       const p = partnerProdsById[id];
       if (!p) return;
       activePartnerProdId = id;
-      document.getElementById("eppTitle").textContent = `Sửa #${p.external_id} — ${p.name}`;
+      const srvTag = p.provider_code === "altivox" ? "Server 2" : "Server 3";
+      document.getElementById("eppTitle").textContent = `Sửa [${srvTag}] — ${p.name}`;
       document.getElementById("eppSummary").innerHTML = `Giá gốc: <strong>${fmtVnd(p.partner_price_vnd)}</strong> • Giá bán hiện tại: <strong style="color:#34d399;">${fmtVnd(p.sell_price_vnd)}</strong>`;
       document.getElementById("eppCustomMarkup").value = p.custom_markup_vnd ?? "";
       document.getElementById("eppActive").value = String(!!p.is_active);
@@ -2654,48 +3013,132 @@
     async function loadPartnerShopOrders() {
       const box = document.getElementById("psOrdersList");
       if (!box) return;
-      const json = await apiFetch("/api/v1/admin/partner-shop/orders?page=1&per_page=20");
+      const json = await apiFetch("/api/v1/admin/partner-shop/orders?page=1&per_page=30");
       if (!json.success) return;
       const orders = json.data || [];
       if (!orders.length) {
-        box.textContent = "Chưa có đơn mua sản phẩm Shop đối tác nào.";
+        box.textContent = "Chưa có đơn mua sản phẩm Server 2 / Server 3 nào.";
         return;
       }
+      orders.forEach(o => { partnerOrdersById[o.id] = o; });
       box.innerHTML = `
         <div class="data-table-wrap">
           <table class="data-table">
             <thead>
               <tr>
+                <th>Server</th>
                 <th>Mã đơn</th>
-                <th>Sản phẩm</th>
+                <th>Sản phẩm &amp; Email</th>
                 <th>SL</th>
-                <th>Doanh thu</th>
-                <th>Giá gốc</th>
-                <th>Lợi nhuận</th>
+                <th>Thu / Gốc / Lời</th>
                 <th>Trạng thái</th>
                 <th>Thời gian</th>
+                <th style="text-align:right;">Xử lý</th>
               </tr>
             </thead>
             <tbody>
-              ${orders.map(o => `
-                <tr>
-                  <td><strong>#${escapeAttr(o.order_code)}</strong></td>
-                  <td>
-                    <div class="td-title">${escapeAttr(o.product_name)}</div>
-                    ${o.error_note ? `<div style="font-size:0.74rem;color:#fca5a5;">${escapeAttr(o.error_note)}</div>` : ""}
-                  </td>
-                  <td><strong>${o.quantity}</strong></td>
-                  <td style="white-space:nowrap;"><strong>${fmtVnd(o.total_sell_price_vnd)}</strong></td>
-                  <td style="white-space:nowrap;color:var(--muted);">${fmtVnd(o.total_partner_cost_vnd)}</td>
-                  <td style="white-space:nowrap;color:#34d399;font-weight:700;">+${fmtVnd(o.profit_vnd)}</td>
-                  <td><span class="badge ${o.status === 'COMPLETED' ? 'badge-ok' : o.status === 'REFUNDED' ? 'badge-err' : 'badge-warn'}">${o.status}</span></td>
-                  <td style="white-space:nowrap;color:var(--muted);font-size:0.78rem;">${new Date(o.created_at).toLocaleString("vi-VN")}</td>
-                </tr>
-              `).join("")}
+              ${orders.map(o => {
+                const badgeCls = o.status === 'COMPLETED' ? 'badge-ok' : o.status === 'REFUNDED' ? 'badge-err' : 'badge-warn';
+                const canAct = o.status === 'PENDING' || o.status === 'PROCESSING';
+                return `
+                  <tr>
+                    <td>${serverBadgeHtml(o.provider_code)}</td>
+                    <td><strong>#${escapeAttr(o.order_code)}</strong></td>
+                    <td>
+                      <div class="td-title">${escapeAttr(o.product_name)}</div>
+                      ${o.customer_email ? `<div class="td-sub">Email: ${escapeAttr(o.customer_email)}</div>` : ""}
+                      ${o.upstream_order_code ? `<div class="td-sub">Mã nguồn: ${escapeAttr(o.upstream_order_code)}</div>` : ""}
+                      ${o.error_note ? `<div style="font-size:0.74rem;color:#fca5a5;">${escapeAttr(o.error_note)}</div>` : ""}
+                    </td>
+                    <td><strong>${o.quantity}</strong></td>
+                    <td style="white-space:nowrap;">
+                      <strong>${fmtVnd(o.total_sell_price_vnd)}</strong>
+                      <div class="td-sub">Gốc: ${fmtVnd(o.total_partner_cost_vnd)} • <span style="color:#34d399;">+${fmtVnd(o.profit_vnd)}</span></div>
+                    </td>
+                    <td><span class="badge ${badgeCls}">${o.status}</span></td>
+                    <td style="white-space:nowrap;color:var(--muted);font-size:0.78rem;">${new Date(o.created_at).toLocaleString("vi-VN")}</td>
+                    <td>
+                      ${canAct ? `
+                        <div class="td-actions">
+                          <button class="btn btn-primary btn-sm" onclick="pushPartnerOrderApi('${o.id}')" title="Đẩy qua API của đúng Server"><i class="bx bx-rocket"></i> Đẩy API</button>
+                          <button class="btn btn-ok btn-sm" onclick="openCompletePartnerOrderModal('${o.id}')" title="Giao hàng thủ công"><i class="bx bx-check"></i> Giao</button>
+                          <button class="btn btn-danger btn-sm" onclick="openRefundPartnerOrderModal('${o.id}')" title="Hoàn tiền 100%"><i class="bx bx-undo"></i> Hoàn</button>
+                        </div>
+                      ` : '<span style="color:var(--muted);font-size:0.76rem;">--</span>'}
+                    </td>
+                  </tr>
+                `;
+              }).join("")}
             </tbody>
           </table>
         </div>
       `;
+    }
+
+    async function pushPartnerOrderApi(id) {
+      if (!confirm("Xác nhận đẩy đơn này sang API nguồn tương ứng ngay bây giờ?")) return;
+      const json = await apiFetch(`/api/v1/admin/partner-shop/orders/${id}/push-api`, {
+        method: "POST",
+        body: JSON.stringify({})
+      });
+      showToast(json.message);
+      loadPartnerShopOrders();
+      loadPartnerShopProducts();
+    }
+
+    function openCompletePartnerOrderModal(id) {
+      const o = partnerOrdersById[id];
+      if (!o) return;
+      pendingPartnerOrderId = id;
+      document.getElementById("cpoSummary").innerHTML = `Mã đơn: <strong>#${escapeAttr(o.order_code)}</strong> • Sản phẩm: <strong>${escapeAttr(o.product_name)}</strong> x${o.quantity}${o.customer_email ? `<br/>Email khách: <code>${escapeAttr(o.customer_email)}</code>` : ""}`;
+      document.getElementById("cpoDeliveredText").value = "";
+      document.getElementById("completePartnerOrderModal").classList.add("open");
+    }
+
+    async function submitCompletePartnerOrder() {
+      if (!pendingPartnerOrderId) return;
+      const txt = document.getElementById("cpoDeliveredText").value.trim();
+      if (!txt) return showToast("Vui lòng nhập nội dung bàn giao cho khách!");
+      const btn = document.getElementById("cpoSubmitBtn");
+      btn.disabled = true;
+      const json = await apiFetch(`/api/v1/admin/partner-shop/orders/${pendingPartnerOrderId}/complete`, {
+        method: "POST",
+        body: JSON.stringify({ delivered_text: txt })
+      });
+      btn.disabled = false;
+      showToast(json.message);
+      if (json.success) {
+        closeModal("completePartnerOrderModal");
+        loadPartnerShopOrders();
+      }
+    }
+
+    function openRefundPartnerOrderModal(id) {
+      const o = partnerOrdersById[id];
+      if (!o) return;
+      pendingPartnerOrderId = id;
+      document.getElementById("rpoSummary").innerHTML = `Mã đơn: <strong>#${escapeAttr(o.order_code)}</strong> • Hoàn: <strong style="color:#34d399;">${fmtVnd(o.total_sell_price_vnd)}</strong><br/>Sản phẩm: <strong>${escapeAttr(o.product_name)}</strong> x${o.quantity}`;
+      document.getElementById("rpoReasonInput").value = "Sản phẩm tạm hết hàng hoặc bảo trì, đã hoàn 100% tiền về ví.";
+      document.getElementById("refundPartnerOrderModal").classList.add("open");
+    }
+
+    async function submitRefundPartnerOrder() {
+      if (!pendingPartnerOrderId) return;
+      const reason = document.getElementById("rpoReasonInput").value.trim();
+      if (!reason) return showToast("Vui lòng nhập lý do hoàn tiền!");
+      const btn = document.getElementById("rpoSubmitBtn");
+      btn.disabled = true;
+      const json = await apiFetch(`/api/v1/admin/partner-shop/orders/${pendingPartnerOrderId}/refund`, {
+        method: "POST",
+        body: JSON.stringify({ reason })
+      });
+      btn.disabled = false;
+      showToast(json.message);
+      if (json.success) {
+        closeModal("refundPartnerOrderModal");
+        loadPartnerShopOrders();
+        loadPartnerShopProducts();
+      }
     }
 
     async function manualCredit() {

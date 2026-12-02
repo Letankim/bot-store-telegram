@@ -32,6 +32,7 @@ use crate::{
     response::{ApiResponse, PaginationMeta},
     services::{
         activation_service::AdminOrderView,
+        internal_source_client::{self, Source2BalanceInfo},
         partner_shop_service::{self, IngestAlertOutcome, PartnerBalanceInfo, PartnerSyncSummary},
         smm_service,
     },
@@ -1408,9 +1409,12 @@ pub struct UpdatePartnerShopSettingsReq {
     pub partner_shop_notify_changes: bool,
     pub auto_sync_worker_url: Option<String>,
     pub telethon_auto_sync: Option<bool>,
+    pub partner_shop_order_mode: Option<String>,
+    pub server3_visible: Option<bool>,
+    pub server3_label: Option<String>,
 }
 
-/// Update Partner Shop API & Telethon Auto-Sync configuration, profit markup (default +30,000 VND) & sync settings.
+/// Update Partner Shop API (Server 3) & Telethon Auto-Sync configuration, profit markup & sync settings.
 pub async fn update_partner_shop_settings(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1426,14 +1430,128 @@ pub async fn update_partner_shop_settings(
         payload.partner_shop_notify_changes,
         payload.auto_sync_worker_url.as_deref(),
         payload.telethon_auto_sync,
+        payload.partner_shop_order_mode.as_deref(),
+        payload.server3_visible,
+        payload.server3_label.as_deref(),
     )
     .await?;
 
     Ok(ApiResponse::ok(
         updated,
-        "Đã lưu cấu hình đồng bộ & cập nhật giá bán theo mức lời mới!",
+        "Đã lưu cấu hình Server 3 & cập nhật giá bán theo mức lời mới!",
         ctx.request_id,
     ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateServerVisibilityReq {
+    pub server1_visible: bool,
+    pub server1_label: String,
+    pub server2_visible: bool,
+    pub server2_label: String,
+    pub server3_visible: bool,
+    pub server3_label: String,
+}
+
+/// Toggle Server 1 / Server 2 / Server 3 visibility & custom labels shown to customers.
+pub async fn update_servers_visibility(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(payload): Json<UpdateServerVisibilityReq>,
+) -> Result<ApiResponse<AppSettings>, AppError> {
+    let updated = settings_repo::update_server_visibility(
+        &state.pool,
+        payload.server1_visible,
+        &payload.server1_label,
+        payload.server2_visible,
+        &payload.server2_label,
+        payload.server3_visible,
+        &payload.server3_label,
+    )
+    .await?;
+
+    Ok(ApiResponse::ok(
+        updated,
+        "Đã lưu trạng thái đóng/mở và tên hiển thị các Server!",
+        ctx.request_id,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateSource2SettingsReq {
+    pub source2_base_url: String,
+    pub source2_api_key: Option<String>,
+    pub source2_enabled: bool,
+    pub source2_markup_vnd: i64,
+    pub source2_sync_interval_secs: i32,
+    pub source2_notify_changes: bool,
+    pub source2_order_mode: String,
+    pub server2_visible: Option<bool>,
+    pub server2_label: Option<String>,
+}
+
+/// Update Server 2 (`api.altivoxai.com/api/v1`) API key, default profit (+70,000 VND), sync & order mode.
+pub async fn update_source2_settings(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(payload): Json<UpdateSource2SettingsReq>,
+) -> Result<ApiResponse<AppSettings>, AppError> {
+    let updated = settings_repo::update_source2_settings(
+        &state.pool,
+        &payload.source2_base_url,
+        payload.source2_api_key.as_deref(),
+        payload.source2_enabled,
+        payload.source2_markup_vnd,
+        payload.source2_sync_interval_secs,
+        payload.source2_notify_changes,
+        &payload.source2_order_mode,
+        payload.server2_visible,
+        payload.server2_label.as_deref(),
+    )
+    .await?;
+
+    Ok(ApiResponse::ok(
+        updated,
+        "Đã lưu cấu hình Server 2 & cập nhật giá bán theo mức lời mới!",
+        ctx.request_id,
+    ))
+}
+
+/// Check live Server 2 wallet balance (`GET /api/v1/internal-source/v1/balance`).
+pub async fn get_source2_balance(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<ApiResponse<Source2BalanceInfo>, AppError> {
+    let settings = settings_repo::get_settings(&state.pool).await?;
+    let info = internal_source_client::fetch_balance(
+        &settings.source2_base_url,
+        &settings.source2_api_key,
+    )
+    .await?;
+
+    Ok(ApiResponse::ok(
+        info,
+        "Kiểm tra số dư Server 2 thành công",
+        ctx.request_id,
+    ))
+}
+
+/// Trigger immediate sync of all categories & products for Server 2.
+pub async fn sync_source2_now(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(payload): Json<TriggerPartnerSyncReq>,
+) -> Result<ApiResponse<PartnerSyncSummary>, AppError> {
+    let notify = payload.notify_changes.unwrap_or(true);
+    let summary = partner_shop_service::sync_source2_products(&state, notify).await?;
+    let msg = format!(
+        "Đồng bộ Server 2 xong {} sản phẩm (mới: {}, đổi giá: {}, lên kho: {}).",
+        summary.total_synced,
+        summary.new_count,
+        summary.price_changed_count,
+        summary.restocked_count
+    );
+    Ok(ApiResponse::ok(summary, msg, ctx.request_id))
 }
 
 #[derive(Debug, Serialize)]
@@ -1483,6 +1601,8 @@ pub struct WorkerSyncResult {
 
 #[derive(Debug, Serialize)]
 pub struct SyncAllSummary {
+    pub source2_sync: Option<PartnerSyncSummary>,
+    pub source2_message: String,
     pub api_sync: Option<PartnerSyncSummary>,
     pub api_message: String,
     pub worker_sync: WorkerSyncResult,
@@ -1504,7 +1624,7 @@ struct RemoteWorkerSyncResp {
     message: Option<String>,
 }
 
-/// Trigger immediate manual sync across BOTH Partner Shop API and the 24/7 Telethon Auto-Sync Worker.
+/// Trigger immediate manual sync across Server 2, Server 3, and the Telethon Auto-Sync Worker.
 pub async fn sync_all_partner_sources(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1516,12 +1636,13 @@ pub async fn sync_all_partner_sources(
         .unwrap_or(settings.partner_shop_notify_changes);
     let scan_limit = payload.scan_limit.unwrap_or(30).clamp(5, 100);
 
-    // 1. Partner Shop API sync (if API key configured)
-    let (api_sync, api_message) = if !settings.partner_shop_api_key.trim().is_empty() {
-        match partner_shop_service::sync_partner_products(&state, notify).await {
+    // 1. Server 2 sync (if API key configured)
+    let (source2_sync, source2_message) = if !settings.source2_api_key.trim().is_empty() {
+        let notify_s2 = payload.notify_changes.unwrap_or(settings.source2_notify_changes);
+        match partner_shop_service::sync_source2_products(&state, notify_s2).await {
             Ok(summary) => {
                 let m = format!(
-                    "API đối tác: {} SP (mới {}, đổi giá {}, lên kho {})",
+                    "Server 2: {} SP (mới {}, đổi giá {}, lên kho {})",
                     summary.total_synced,
                     summary.new_count,
                     summary.price_changed_count,
@@ -1529,10 +1650,29 @@ pub async fn sync_all_partner_sources(
                 );
                 (Some(summary), m)
             }
-            Err(e) => (None, format!("API đối tác lỗi: {e}")),
+            Err(e) => (None, format!("Server 2 lỗi: {e}")),
         }
     } else {
-        (None, "API đối tác: chưa điền API Key".to_string())
+        (None, "Server 2: chưa điền API Key".to_string())
+    };
+
+    // 2. Server 3 API sync (if API key configured)
+    let (api_sync, api_message) = if !settings.partner_shop_api_key.trim().is_empty() {
+        match partner_shop_service::sync_partner_products(&state, notify).await {
+            Ok(summary) => {
+                let m = format!(
+                    "Server 3: {} SP (mới {}, đổi giá {}, lên kho {})",
+                    summary.total_synced,
+                    summary.new_count,
+                    summary.price_changed_count,
+                    summary.restocked_count
+                );
+                (Some(summary), m)
+            }
+            Err(e) => (None, format!("Server 3 lỗi: {e}")),
+        }
+    } else {
+        (None, "Server 3: chưa điền API Key".to_string())
     };
 
     // 2. Telethon Auto-Sync Worker on-demand scan:
@@ -1640,9 +1780,11 @@ pub async fn sync_all_partner_sources(
         }
     };
 
-    let combined_msg = format!("{} • {}", api_message, worker_sync.message);
+    let combined_msg = format!("{} • {} • {}", source2_message, api_message, worker_sync.message);
     Ok(ApiResponse::ok(
         SyncAllSummary {
+            source2_sync,
+            source2_message,
             api_sync,
             api_message,
             worker_sync,
@@ -1718,7 +1860,7 @@ pub struct UpdatePartnerProductReq {
     pub maintenance_note: Option<String>,
 }
 
-/// Update custom profit markup, visibility, or maintenance status of a synced partner product.
+/// Update custom profit markup, visibility, or maintenance status of a synced product.
 pub async fn update_partner_shop_product(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1726,10 +1868,18 @@ pub async fn update_partner_shop_product(
     Json(payload): Json<UpdatePartnerProductReq>,
 ) -> Result<ApiResponse<PartnerProduct>, AppError> {
     let settings = settings_repo::get_settings(&state.pool).await?;
+    let existing = partner_repo::find_product_by_id(&state.pool, product_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy sản phẩm đối tác.".to_string()))?;
+    let default_markup = if existing.provider_code == "altivox" {
+        settings.source2_markup_vnd
+    } else {
+        settings.partner_shop_markup_vnd
+    };
     let updated = partner_repo::update_product_admin(
         &state.pool,
         product_id,
-        settings.partner_shop_markup_vnd,
+        default_markup,
         payload.set_custom_markup,
         payload.custom_markup_vnd,
         payload.is_active,
@@ -1740,7 +1890,68 @@ pub async fn update_partner_shop_product(
 
     Ok(ApiResponse::ok(
         updated,
-        "Cập nhật sản phẩm Shop đối tác thành công",
+        "Cập nhật sản phẩm thành công",
+        ctx.request_id,
+    ))
+}
+
+/// Push a `PENDING` Server 2 / Server 3 order to its OWN upstream API.
+pub async fn push_partner_order_api(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(order_id): Path<Uuid>,
+) -> Result<ApiResponse<PartnerOrder>, AppError> {
+    let (completed, _items) =
+        partner_shop_service::admin_push_partner_order_to_api(&state, order_id).await?;
+    Ok(ApiResponse::ok(
+        completed,
+        "Đã đẩy đơn qua API & gửi thông tin bàn giao cho khách!",
+        ctx.request_id,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompletePartnerOrderReq {
+    pub delivered_text: String,
+}
+
+/// Manually complete & deliver a `PENDING` Server 2 / Server 3 order.
+pub async fn complete_partner_order(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<CompletePartnerOrderReq>,
+) -> Result<ApiResponse<PartnerOrder>, AppError> {
+    let (completed, _items) = partner_shop_service::admin_complete_partner_order_manual(
+        &state,
+        order_id,
+        &payload.delivered_text,
+    )
+    .await?;
+    Ok(ApiResponse::ok(
+        completed,
+        "Đã bàn giao đơn hàng thủ công & gửi thông báo cho khách!",
+        ctx.request_id,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RefundPartnerOrderReq {
+    pub reason: String,
+}
+
+/// Manually refund 100% a `PENDING` / `PROCESSING` Server 2 / Server 3 order.
+pub async fn refund_partner_order(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<RefundPartnerOrderReq>,
+) -> Result<ApiResponse<PartnerOrder>, AppError> {
+    let refunded =
+        partner_shop_service::admin_refund_partner_order(&state, order_id, &payload.reason).await?;
+    Ok(ApiResponse::ok(
+        refunded,
+        "Đã hoàn tiền 100% về ví khách & cộng lại tồn kho!",
         ctx.request_id,
     ))
 }

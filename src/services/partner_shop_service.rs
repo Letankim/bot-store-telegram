@@ -1,4 +1,7 @@
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -19,6 +22,7 @@ use crate::{
     },
     error::AppError,
     repo::{partner_repo, plan_repo, settings_repo, user_repo, wallet_repo},
+    services::internal_source_client,
     state::SharedState,
 };
 
@@ -91,6 +95,56 @@ pub struct PartnerPurchaseOutcome {
     pub order: PartnerOrder,
     pub items: Vec<String>,
     pub remaining_balance_vnd: i64,
+    pub is_pending_manual: bool,
+}
+
+pub fn emoji_for_category(name: &str) -> &'static str {
+    let up = name.to_uppercase();
+    if up.contains("CHATGPT") || up.contains("OPENAI") {
+        "🤖"
+    } else if up.contains("GROK") {
+        "🌑"
+    } else if up.contains("CAPCUT") {
+        "🎬"
+    } else if up.contains("CLAUDE") {
+        "✴️"
+    } else if up.contains("GEMINI") {
+        "💎"
+    } else if up.contains("CANVA") {
+        "🎨"
+    } else if up.contains("SUNO") {
+        "🎵"
+    } else if up.contains("VEO") || up.contains("SORA") {
+        "🎥"
+    } else if up.contains("KLING") {
+        "🎞️"
+    } else if up.contains("HIGG") {
+        "🧪"
+    } else if up.contains("CURSOR") {
+        "💻"
+    } else if up.contains("HEYGEN") || up.contains("ELSA") {
+        "🗣️"
+    } else if up.contains("ELEVENLABS") {
+        "🎙️"
+    } else if up.contains("PERPLEXITY") {
+        "🔍"
+    } else if up.contains("ZOOM") {
+        "📹"
+    } else if up.contains("GAMMA") {
+        "📊"
+    } else if up.contains("NETFLIX") {
+        "🍿"
+    } else if up.contains("GRAMMARLY") {
+        "✍️"
+    } else if up.contains("OPEN ART") || up.contains("OPENART") || up.contains("MIDJOURNEY") {
+        "🖼️"
+    } else if up.contains("SPOTIFY") {
+        "🎧"
+    } else if up.contains("YOUTUBE") {
+        "▶️"
+    } else {
+        "📦"
+    }
 }
 
 fn json_val_to_i64(v: &serde_json::Value) -> i64 {
@@ -261,9 +315,8 @@ pub async fn buy_partner_product_upstream(
     })
 }
 
-/// Sync all products from Partner Shop API (`GET /products`), recalculate sell prices using
-/// configured markup (default +30,000 VND or per-product custom markup), detect price/stock changes,
-/// and broadcast customer notifications when enabled.
+/// Sync all products from Server 3 (`partner_v1`), recalculate sell prices using
+/// configured markup, detect price/stock changes, and broadcast customer notifications when enabled.
 pub async fn sync_partner_products(
     state: &SharedState,
     trigger_notifications: bool,
@@ -271,7 +324,7 @@ pub async fn sync_partner_products(
     let settings = settings_repo::get_settings(&state.pool).await?;
     if settings.partner_shop_api_key.trim().is_empty() {
         return Err(AppError::Validation(
-            "Chưa cấu hình API Key Shop đối tác trong mục Shop đối tác (API).".to_string(),
+            "Chưa cấu hình API Key cho Server 3 trong mục Đồng bộ & Đối tác.".to_string(),
         ));
     }
 
@@ -282,25 +335,25 @@ pub async fn sync_partner_products(
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| AppError::PaymentGateway(format!("Không thể tải danh sách sản phẩm đối tác: {e}")))?;
+        .map_err(|e| AppError::PaymentGateway(format!("Không thể tải danh sách sản phẩm Server 3: {e}")))?;
 
     let parsed: UpstreamProductsResp = resp
         .json()
         .await
-        .map_err(|e| AppError::PaymentGateway(format!("Dữ liệu sản phẩm đối tác không hợp lệ: {e}")))?;
+        .map_err(|e| AppError::PaymentGateway(format!("Dữ liệu sản phẩm Server 3 không hợp lệ: {e}")))?;
 
     if parsed.success == Some(false) {
         let msg = parsed
             .message
             .or(parsed.error)
-            .unwrap_or_else(|| "API Shop đối tác báo lỗi khi tải sản phẩm".to_string());
+            .unwrap_or_else(|| "API Server 3 báo lỗi khi tải sản phẩm".to_string());
         return Err(AppError::PaymentGateway(msg));
     }
 
-    let had_existing = partner_repo::count_products(&state.pool).await? > 0;
-    let existing_all = partner_repo::list_all_products(&state.pool).await?;
+    let had_existing = partner_repo::count_products_by_provider(&state.pool, "partner_v1").await? > 0;
+    let existing_all = partner_repo::list_all_products_by_provider(&state.pool, "partner_v1").await?;
 
-    let mut seen_external_ids: HashSet<i64> = HashSet::new();
+    let mut seen_external_keys: HashSet<String> = HashSet::new();
     let mut new_count = 0usize;
     let mut price_changed_count = 0usize;
     let mut restocked_count = 0usize;
@@ -308,11 +361,16 @@ pub async fn sync_partner_products(
     let mut admin_change_lines: Vec<String> = Vec::new();
 
     for ext in &parsed.products {
-        seen_external_ids.insert(ext.id);
+        let ext_key = ext.id.to_string();
+        seen_external_keys.insert(ext_key.clone());
         let partner_price = json_val_to_i64(&ext.price);
-        let prev = existing_all.iter().find(|p| p.external_id == ext.id);
+        let prev = existing_all.iter().find(|p| p.external_key == ext_key);
 
-        let cat_name = ext.category.as_ref().and_then(|c| c.name.as_deref());
+        let cat_name = ext
+            .category
+            .as_ref()
+            .and_then(|c| c.name.as_deref())
+            .map(|s| messages::sanitize_telegram_handles(s, &settings.support_handle));
         let cat_emoji = ext.category.as_ref().and_then(|c| c.emoji.as_deref());
         let cat_sort = ext.category.as_ref().and_then(|c| c.sort).unwrap_or(0);
 
@@ -324,22 +382,29 @@ pub async fn sync_partner_products(
 
         let updated = partner_repo::upsert_synced_product(
             &state.pool,
+            "partner_v1",
             ext.id,
+            &ext_key,
             &clean_name,
             &clean_desc,
             ext.product_type.as_deref().unwrap_or("account"),
             ext.emoji.as_deref().unwrap_or(""),
             ext.image_url.as_deref(),
-            cat_name,
+            None,
+            cat_name.as_deref(),
             cat_emoji,
             cat_sort,
+            0,
+            "auto_stock",
+            false,
+            false,
             partner_price,
             settings.partner_shop_markup_vnd,
             ext.stock,
         )
         .await?;
 
-        let can_notify = updated.is_active && !updated.is_maintenance;
+        let can_notify = settings.server3_visible && updated.is_active && !updated.is_maintenance;
 
         match prev {
             None => {
@@ -398,11 +463,13 @@ pub async fn sync_partner_products(
         }
     }
 
-    // Mark local products that disappeared from upstream as stock = 0
+    // Mark ONLY Server 3 (`partner_v1`) products that disappeared from upstream as stock = 0
     for old in &existing_all {
-        if !seen_external_ids.contains(&old.external_id) && old.stock > 0 {
+        if !seen_external_keys.contains(&old.external_key) && old.stock > 0 {
             let _ = sqlx::query(
-                "UPDATE partner_products SET stock = 0, last_synced_at = NOW(), updated_at = NOW() WHERE id = $1",
+                "UPDATE partner_products
+                 SET stock = 0, last_synced_at = NOW(), updated_at = NOW()
+                 WHERE id = $1 AND provider_code = 'partner_v1'",
             )
             .bind(old.id)
             .execute(&state.pool)
@@ -422,7 +489,6 @@ pub async fn sync_partner_products(
             let Ok(tg_ids) = user_repo::list_all_active_telegram_ids(&state_bg.pool).await else {
                 return;
             };
-            // Cap to 5 alerts per sync cycle to avoid flooding customers if partner bulk-updates
             for (text, kb) in pending_broadcasts.into_iter().take(5) {
                 for &tg_id in &tg_ids {
                     let _ = state_bg
@@ -440,10 +506,11 @@ pub async fn sync_partner_products(
     if !admin_change_lines.is_empty() {
         if let Some(admin_id) = state.config.admin_telegram_id {
             let summary_msg = format!(
-                "🔄 <b>[SHOP ĐỐI TÁC] CẬP NHẬT TỰ ĐỘNG</b>\n\
+                "🔄 <b>[{}] CẬP NHẬT TỰ ĐỘNG</b>\n\
                  ━━━━━━━━━━━━━━━━━━━━\n\
                  {}\n\n\
                  📢 Đã gửi thông báo khách: <b>{}</b>",
+                escape_html(&settings.server3_label),
                 admin_change_lines.into_iter().take(15).collect::<Vec<_>>().join("\n"),
                 if notifications_queued > 0 { "Có" } else { "Không" }
             );
@@ -464,49 +531,383 @@ pub async fn sync_partner_products(
     })
 }
 
-/// Spawn background Tokio task that periodically syncs products, prices & stock from Partner Shop API.
+/// Sync all categories & products from Server 2 (`api.altivoxai.com/api/v1`, `provider_code = 'altivox'`),
+/// apply Server 2 profit markup (default +70,000 VND) or per-product custom markup,
+/// sanitize ALL external `@username` / `t.me/...` handles to `@kim12ad`,
+/// and broadcast customer notifications when enabled.
+pub async fn sync_source2_products(
+    state: &SharedState,
+    trigger_notifications: bool,
+) -> Result<PartnerSyncSummary, AppError> {
+    let settings = settings_repo::get_settings(&state.pool).await?;
+    if settings.source2_api_key.trim().is_empty() {
+        return Err(AppError::Validation(
+            "Chưa cấu hình API Key cho Server 2 trong mục Đồng bộ & Đối tác.".to_string(),
+        ));
+    }
+
+    let catalog = internal_source_client::fetch_catalog(
+        &settings.source2_base_url,
+        &settings.source2_api_key,
+    )
+    .await?;
+
+    let mut cat_map: HashMap<String, (i32, &str, String)> = HashMap::new();
+    for c in &catalog.categories {
+        let clean_cat = messages::sanitize_telegram_handles(&c.name, &settings.support_handle);
+        let em = emoji_for_category(&clean_cat);
+        cat_map.insert(c.id.clone(), (c.position, em, clean_cat));
+    }
+
+    let had_existing = partner_repo::count_products_by_provider(&state.pool, "altivox").await? > 0;
+    let existing_all = partner_repo::list_all_products_by_provider(&state.pool, "altivox").await?;
+
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut new_count = 0usize;
+    let mut price_changed_count = 0usize;
+    let mut restocked_count = 0usize;
+    let mut pending_broadcasts: Vec<(String, InlineKeyboardMarkup)> = Vec::new();
+    let mut admin_change_lines: Vec<String> = Vec::new();
+
+    for ext in &catalog.products {
+        let ext_key = ext.id.trim().to_string();
+        if ext_key.is_empty() {
+            continue;
+        }
+        seen_keys.insert(ext_key.clone());
+        let partner_price = internal_source_client::json_val_to_i64(&ext.price);
+        let prev = existing_all.iter().find(|p| p.external_key == ext_key);
+
+        let cat_entry = ext
+            .category_id
+            .as_ref()
+            .and_then(|cid| cat_map.get(cid));
+        let raw_cat_name = ext
+            .category_name
+            .as_deref()
+            .or(ext.category.as_deref())
+            .or_else(|| cat_entry.map(|e| e.2.as_str()))
+            .unwrap_or("SẢN PHẨM KHÁC");
+        let clean_cat_name = messages::sanitize_telegram_handles(raw_cat_name, &settings.support_handle);
+        let cat_emoji = cat_entry
+            .map(|e| e.1)
+            .unwrap_or_else(|| emoji_for_category(&clean_cat_name));
+        let cat_sort = cat_entry.map(|e| e.0).unwrap_or(999);
+
+        let clean_name = messages::sanitize_telegram_handles(&ext.name, &settings.support_handle);
+        let clean_desc = messages::sanitize_telegram_handles(
+            ext.description.as_deref().unwrap_or(""),
+            &settings.support_handle,
+        );
+        let d_mode = ext
+            .delivery_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("auto_stock");
+        let needs_email = ext.requires_customer_email || d_mode == "add_mail";
+        let prod_type = if needs_email || ext.is_upgrade_account {
+            "upgrade"
+        } else {
+            "account"
+        };
+        let stock = ext.available.unwrap_or(0).max(0);
+
+        let updated = partner_repo::upsert_synced_product(
+            &state.pool,
+            "altivox",
+            0,
+            &ext_key,
+            &clean_name,
+            &clean_desc,
+            prod_type,
+            cat_emoji,
+            None,
+            ext.category_id.as_deref(),
+            Some(&clean_cat_name),
+            Some(cat_emoji),
+            cat_sort,
+            ext.position,
+            d_mode,
+            ext.is_upgrade_account,
+            needs_email,
+            partner_price,
+            settings.source2_markup_vnd,
+            stock,
+        )
+        .await?;
+
+        let can_notify = settings.server2_visible && updated.is_active && !updated.is_maintenance;
+
+        match prev {
+            None => {
+                new_count += 1;
+                if had_existing && can_notify && updated.stock > 0 {
+                    let msg = format_new_partner_product_broadcast(&updated);
+                    let kb = partner_product_broadcast_kb(&updated.id.to_string());
+                    pending_broadcasts.push((msg, kb));
+                    admin_change_lines.push(format!(
+                        "🆕 Mới: <b>{}</b> — Giá bán: <b>{}đ</b> (Kho: {})",
+                        escape_html(&updated.name),
+                        format_vnd(updated.sell_price_vnd),
+                        updated.stock
+                    ));
+                }
+            }
+            Some(old) => {
+                let price_changed = old.sell_price_vnd != updated.sell_price_vnd;
+                let stock_added = updated.stock - old.stock;
+
+                if price_changed {
+                    price_changed_count += 1;
+                    admin_change_lines.push(format!(
+                        "{} <b>{}</b>: {}đ → <b>{}đ</b> (Gốc: {}đ → {}đ)",
+                        if updated.sell_price_vnd < old.sell_price_vnd { "📉 Giảm giá" } else { "📈 Tăng giá" },
+                        escape_html(&updated.name),
+                        format_vnd(old.sell_price_vnd),
+                        format_vnd(updated.sell_price_vnd),
+                        format_vnd(old.partner_price_vnd),
+                        format_vnd(updated.partner_price_vnd),
+                    ));
+                    if can_notify && updated.stock > 0 {
+                        let msg = format_price_change_broadcast(
+                            &updated,
+                            old.sell_price_vnd,
+                            updated.sell_price_vnd,
+                        );
+                        let kb = partner_product_broadcast_kb(&updated.id.to_string());
+                        pending_broadcasts.push((msg, kb));
+                    }
+                } else if stock_added > 0 {
+                    restocked_count += 1;
+                    admin_change_lines.push(format!(
+                        "📦 Lên kho: <b>{}</b> (+{} → tổng {})",
+                        escape_html(&updated.name),
+                        stock_added,
+                        updated.stock
+                    ));
+                    if can_notify {
+                        let msg = format_partner_restock_broadcast(&updated, stock_added);
+                        let kb = partner_product_broadcast_kb(&updated.id.to_string());
+                        pending_broadcasts.push((msg, kb));
+                    }
+                }
+            }
+        }
+    }
+
+    // Mark ONLY Server 2 (`altivox`) products missing from upstream as stock = 0
+    for old in &existing_all {
+        if !seen_keys.contains(&old.external_key) && old.stock > 0 {
+            let _ = sqlx::query(
+                "UPDATE partner_products
+                 SET stock = 0, last_synced_at = NOW(), updated_at = NOW()
+                 WHERE id = $1 AND provider_code = 'altivox'",
+            )
+            .bind(old.id)
+            .execute(&state.pool)
+            .await;
+        }
+    }
+
+    let notifications_queued = if trigger_notifications && settings.source2_notify_changes {
+        pending_broadcasts.len()
+    } else {
+        0
+    };
+
+    if notifications_queued > 0 {
+        let state_bg = state.clone();
+        tokio::spawn(async move {
+            let Ok(tg_ids) = user_repo::list_all_active_telegram_ids(&state_bg.pool).await else {
+                return;
+            };
+            for (text, kb) in pending_broadcasts.into_iter().take(5) {
+                for &tg_id in &tg_ids {
+                    let _ = state_bg
+                        .bot
+                        .send_message(ChatId(tg_id), &text)
+                        .parse_mode(ParseMode::Html)
+                        .reply_markup(kb.clone())
+                        .await;
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+            }
+        });
+    }
+
+    if !admin_change_lines.is_empty() {
+        if let Some(admin_id) = state.config.admin_telegram_id {
+            let summary_msg = format!(
+                "🔄 <b>[{}] CẬP NHẬT TỰ ĐỘNG</b>\n\
+                 ━━━━━━━━━━━━━━━━━━━━\n\
+                 {}\n\n\
+                 📢 Đã gửi thông báo khách: <b>{}</b>",
+                escape_html(&settings.server2_label),
+                admin_change_lines.into_iter().take(15).collect::<Vec<_>>().join("\n"),
+                if notifications_queued > 0 { "Có" } else { "Không" }
+            );
+            let _ = state
+                .bot
+                .send_message(ChatId(admin_id), summary_msg)
+                .parse_mode(ParseMode::Html)
+                .await;
+        }
+    }
+
+    Ok(PartnerSyncSummary {
+        total_synced: catalog.products.len(),
+        new_count,
+        price_changed_count,
+        restocked_count,
+        notifications_queued,
+    })
+}
+
+/// Spawn background Tokio task that periodically syncs products, prices & stock
+/// independently for BOTH Server 2 (`altivox`) and Server 3 (`partner_v1`).
 pub fn spawn_partner_shop_sync_worker(state: SharedState) {
     tokio::spawn(async move {
-        // Short initial delay so HTTP server boots cleanly first
         tokio::time::sleep(Duration::from_secs(8)).await;
+        let mut last_s2_sync: Option<Instant> = None;
+        let mut last_s3_sync: Option<Instant> = None;
+
         loop {
-            let interval_secs = match settings_repo::get_settings(&state.pool).await {
-                Ok(settings) => {
-                    if settings.partner_shop_enabled && !settings.partner_shop_api_key.trim().is_empty() {
-                        match sync_partner_products(&state, true).await {
-                            Ok(sum) => {
-                                tracing::info!(
-                                    total = sum.total_synced,
-                                    new = sum.new_count,
-                                    price_changed = sum.price_changed_count,
-                                    restocked = sum.restocked_count,
-                                    "Partner Shop periodic sync completed"
-                                );
-                            }
-                            Err(err) => {
-                                tracing::warn!(error = ?err, "Partner Shop periodic sync failed");
-                            }
+            if let Ok(settings) = settings_repo::get_settings(&state.pool).await {
+                let s2_interval =
+                    Duration::from_secs(settings.source2_sync_interval_secs.clamp(30, 86_400) as u64);
+                let s3_interval = Duration::from_secs(
+                    settings.partner_shop_sync_interval_secs.clamp(30, 86_400) as u64,
+                );
+
+                if settings.source2_enabled && !settings.source2_api_key.trim().is_empty() {
+                    let due = last_s2_sync
+                        .map(|t| t.elapsed() >= s2_interval)
+                        .unwrap_or(true);
+                    if due {
+                        last_s2_sync = Some(Instant::now());
+                        match sync_source2_products(&state, true).await {
+                            Ok(sum) => tracing::info!(
+                                total = sum.total_synced,
+                                new = sum.new_count,
+                                price_changed = sum.price_changed_count,
+                                restocked = sum.restocked_count,
+                                "Server 2 periodic sync completed"
+                            ),
+                            Err(err) => tracing::warn!(error = ?err, "Server 2 periodic sync failed"),
                         }
                     }
-                    settings.partner_shop_sync_interval_secs.clamp(30, 86_400) as u64
                 }
-                Err(_) => 180,
-            };
-            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
+
+                if settings.partner_shop_enabled
+                    && !settings.partner_shop_api_key.trim().is_empty()
+                {
+                    let due = last_s3_sync
+                        .map(|t| t.elapsed() >= s3_interval)
+                        .unwrap_or(true);
+                    if due {
+                        last_s3_sync = Some(Instant::now());
+                        match sync_partner_products(&state, true).await {
+                            Ok(sum) => tracing::info!(
+                                total = sum.total_synced,
+                                new = sum.new_count,
+                                price_changed = sum.price_changed_count,
+                                restocked = sum.restocked_count,
+                                "Server 3 periodic sync completed"
+                            ),
+                            Err(err) => tracing::warn!(error = ?err, "Server 3 periodic sync failed"),
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
         }
     });
 }
 
-/// Execute an instant Partner Shop purchase:
-/// 1. ACID TX: reserve stock + debit customer wallet + create order (`PROCESSING`)
-/// 2. Call upstream `POST /api/partner-api/buy`
-/// 3. On success: encrypt items with AES-256-GCM, mark `COMPLETED`, notify Admin with profit breakdown
-/// 4. On failure: ACID refund 100% to customer wallet + restore stock + alert Admin urgently
+fn validate_customer_email_input(raw: &str) -> Result<String, AppError> {
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return Err(AppError::Validation(
+            "Sản phẩm này yêu cầu nhập địa chỉ Email nhận kích hoạt.".to_string(),
+        ));
+    }
+    for email in &lines {
+        if email.contains(char::is_whitespace) || !email.contains('@') || !email.contains('.') {
+            return Err(AppError::Validation(format!(
+                "Email '{email}' không hợp lệ. Vui lòng nhập đúng định dạng Email (VD: tenban@gmail.com)."
+            )));
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
+/// Dispatch purchase strictly to the owning provider's API (`altivox` -> Server 2, `partner_v1` -> Server 3)
+/// and sanitize ALL delivered lines so no external `@username` or `t.me/...` leaks to customers.
+async fn dispatch_to_owning_provider(
+    settings: &crate::domain::settings::AppSettings,
+    provider_code: &str,
+    external_id: i64,
+    external_key: &str,
+    quantity: i32,
+    order_code: &str,
+    customer_email: Option<&str>,
+) -> Result<(Vec<String>, Option<String>, Option<i64>), AppError> {
+    match provider_code {
+        "altivox" => {
+            let outcome = internal_source_client::create_order(
+                &settings.source2_base_url,
+                &settings.source2_api_key,
+                external_key,
+                quantity,
+                order_code,
+                customer_email,
+            )
+            .await?;
+            let sanitized_items = outcome
+                .items
+                .into_iter()
+                .map(|line| messages::sanitize_telegram_handles(&line, &settings.support_handle))
+                .collect();
+            Ok((sanitized_items, outcome.order_code, None))
+        }
+        "partner_v1" => {
+            let buy_res = buy_partner_product_upstream(
+                &settings.partner_shop_base_url,
+                &settings.partner_shop_api_key,
+                external_id,
+                quantity,
+            )
+            .await?;
+            let sanitized_items = buy_res
+                .items
+                .into_iter()
+                .map(|line| messages::sanitize_telegram_handles(&line, &settings.support_handle))
+                .collect();
+            Ok((sanitized_items, None, buy_res.new_partner_balance))
+        }
+        other => Err(AppError::PaymentGateway(format!(
+            "Nguồn cung cấp '{other}' không được hỗ trợ."
+        ))),
+    }
+}
+
+/// Execute a Server 2 / Server 3 purchase:
+/// - Validates server visibility & required email (`add_mail` / `requires_customer_email`).
+/// - ACID TX: reserve stock + debit customer wallet + create `partner_orders` (`PENDING` if manual, `PROCESSING` if auto).
+/// - If `manual`: keeps `PENDING` and notifies Admin for manual handling (or 1-click API push in `/admin`).
+/// - If `auto`: dispatches strictly to the product's own API (`provider_code`), sanitizes delivered text (`@kim12ad`),
+///   or executes ACID 100% refund on upstream failure.
 pub async fn purchase_partner_product(
     state: &SharedState,
     user: User,
     product_id: Uuid,
     quantity: i32,
+    customer_email: Option<String>,
 ) -> Result<PartnerPurchaseOutcome, AppError> {
     if user.is_banned {
         return Err(AppError::Forbidden(
@@ -520,13 +921,60 @@ pub async fn purchase_partner_product(
     }
 
     let settings = settings_repo::get_settings(&state.pool).await?;
-    if settings.partner_shop_api_key.trim().is_empty() {
-        return Err(AppError::PaymentGateway(
-            "Hệ thống cửa hàng tài khoản tạm thời chưa sẵn sàng.".to_string(),
-        ));
+    let pre_prod = partner_repo::find_product_by_id(&state.pool, product_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Sản phẩm không còn tồn tại.".to_string()))?;
+
+    let is_s2 = pre_prod.provider_code == "altivox";
+    if is_s2 && !settings.server2_visible {
+        return Err(AppError::Maintenance(format!(
+            "{} hiện đang tạm đóng. Vui lòng chọn Server khác hoặc thử lại sau.",
+            settings.server2_label
+        )));
+    }
+    if !is_s2 && !settings.server3_visible {
+        return Err(AppError::Maintenance(format!(
+            "{} hiện đang tạm đóng. Vui lòng chọn Server khác hoặc thử lại sau.",
+            settings.server3_label
+        )));
+    }
+
+    let clean_email = if pre_prod.requires_customer_email || pre_prod.delivery_mode == "add_mail" {
+        let raw = customer_email.as_deref().unwrap_or("");
+        Some(validate_customer_email_input(raw)?)
+    } else {
+        customer_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+
+    let order_mode = if is_s2 {
+        settings.source2_order_mode.as_str()
+    } else {
+        settings.partner_shop_order_mode.as_str()
+    };
+
+    if order_mode == "auto" {
+        let key_missing = if is_s2 {
+            settings.source2_api_key.trim().is_empty()
+        } else {
+            settings.partner_shop_api_key.trim().is_empty()
+        };
+        if key_missing {
+            return Err(AppError::PaymentGateway(
+                "Hệ thống cửa hàng tạm thời chưa sẵn sàng. Vui lòng thử lại sau.".to_string(),
+            ));
+        }
     }
 
     // Phase 1: ACID wallet debit + stock reservation
+    let initial_status = if order_mode == "manual" {
+        "PENDING"
+    } else {
+        "PROCESSING"
+    };
     let mut tx = state.pool.begin().await?;
     let product = partner_repo::reserve_stock_tx(&mut tx, product_id, quantity).await?;
     let total_sell_price = product.sell_price_vnd.saturating_mul(i64::from(quantity));
@@ -552,21 +1000,91 @@ pub async fn purchase_partner_product(
     )
     .await?;
 
-    let order = partner_repo::create_order_tx(&mut tx, &order_code, user.id, &product, quantity).await?;
+    let order = partner_repo::create_order_tx(
+        &mut tx,
+        &order_code,
+        user.id,
+        &product,
+        quantity,
+        initial_status,
+        clean_email.as_deref(),
+    )
+    .await?;
     tx.commit().await?;
 
-    // Phase 2: Call Partner Shop API `POST /buy`
-    match buy_partner_product_upstream(
-        &settings.partner_shop_base_url,
-        &settings.partner_shop_api_key,
+    let server_tag = if is_s2 {
+        settings.server2_label.clone()
+    } else {
+        settings.server3_label.clone()
+    };
+
+    if order_mode == "manual" {
+        if let Some(admin_id) = state.config.admin_telegram_id {
+            let cust_ident = if user.telegram_id > 0 {
+                format!(
+                    "{} (TG ID: <code>{}</code>)",
+                    escape_html(&user.full_name),
+                    user.telegram_id
+                )
+            } else {
+                format!(
+                    "{} (Web: <code>{}</code>)",
+                    escape_html(&user.full_name),
+                    escape_html(user.email.as_deref().unwrap_or("web"))
+                )
+            };
+            let email_line = order
+                .customer_email
+                .as_deref()
+                .map(|e| format!("\n• Email khách nhận: <code>{}</code>", escape_html(e)))
+                .unwrap_or_default();
+            let admin_msg = format!(
+                "📥 <b>[{}] ĐƠN HÀNG MỚI CHỜ ADMIN XỬ LÝ!</b>\n\n\
+                 • Mã đơn: <code>{}</code>\n\
+                 • Sản phẩm: <b>{}</b> x{}\n\
+                 • Khách hàng: {}{}\n\
+                 • Thu khách: <b>{} đ</b> (Giá gốc: {} đ • Lời: +{} đ)\n\n\
+                 👉 Vào <code>/admin</code> → <b>Đồng bộ &amp; Đối tác</b> để bấm <b>Đẩy API</b> hoặc <b>Giao hàng thủ công</b>.",
+                escape_html(&server_tag),
+                order.order_code,
+                escape_html(&order.product_name),
+                order.quantity,
+                cust_ident,
+                email_line,
+                format_vnd(order.total_sell_price_vnd),
+                format_vnd(order.total_partner_cost_vnd),
+                format_vnd(order.profit_vnd),
+            );
+            let _ = state
+                .bot
+                .send_message(ChatId(admin_id), admin_msg)
+                .parse_mode(ParseMode::Html)
+                .await;
+        }
+
+        return Ok(PartnerPurchaseOutcome {
+            order,
+            items: Vec::new(),
+            remaining_balance_vnd: updated_wallet.balance_vnd,
+            is_pending_manual: true,
+        });
+    }
+
+    // Phase 2: Dispatch strictly to owning provider API (`altivox` vs `partner_v1`)
+    match dispatch_to_owning_provider(
+        &settings,
+        &product.provider_code,
         product.external_id,
+        &product.external_key,
         quantity,
+        &order.order_code,
+        clean_email.as_deref(),
     )
     .await
     {
-        Ok(buy_res) => {
-            let items_json = serde_json::to_string(&buy_res.items)
-                .unwrap_or_else(|_| "[]".to_string());
+        Ok((items, upstream_code, new_partner_balance)) => {
+            let items_json =
+                serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
             let (ciphertext, nonce) = state.crypto.encrypt(&items_json)?;
 
             let completed = partner_repo::mark_order_completed(
@@ -576,28 +1094,36 @@ pub async fn purchase_partner_product(
                 quantity,
                 &ciphertext,
                 &nonce,
+                upstream_code.as_deref(),
             )
             .await?;
 
-            // Notify Admin with revenue, cost & net profit
             if let Some(admin_id) = state.config.admin_telegram_id {
-                let partner_bal_line = buy_res
-                    .new_partner_balance
-                    .map(|b| format!("\n• Số dư ví Shop đối tác còn: <b>{} đ</b>", format_vnd(b)))
+                let partner_bal_line = new_partner_balance
+                    .map(|b| format!("\n• Số dư ví nguồn còn: <b>{} đ</b>", format_vnd(b)))
                     .unwrap_or_default();
                 let cust_ident = if user.telegram_id > 0 {
-                    format!("{} (TG ID: <code>{}</code>)", escape_html(&user.full_name), user.telegram_id)
+                    format!(
+                        "{} (TG ID: <code>{}</code>)",
+                        escape_html(&user.full_name),
+                        user.telegram_id
+                    )
                 } else {
-                    format!("{} (Web: <code>{}</code>)", escape_html(&user.full_name), escape_html(user.email.as_deref().unwrap_or("web")))
+                    format!(
+                        "{} (Web: <code>{}</code>)",
+                        escape_html(&user.full_name),
+                        escape_html(user.email.as_deref().unwrap_or("web"))
+                    )
                 };
                 let admin_msg = format!(
-                    "🛍️ <b>ĐƠN SHOP ĐỐI TÁC THÀNH CÔNG!</b>\n\n\
+                    "🛍️ <b>[{}] ĐƠN HÀNG THÀNH CÔNG!</b>\n\n\
                      • Mã đơn: <code>{}</code>\n\
                      • Sản phẩm: <b>{}</b> x{}\n\
                      • Khách hàng: {}\n\
                      • Thu khách: <b>{} đ</b>\n\
-                     • Giá gốc đối tác: <b>{} đ</b>\n\
+                     • Giá gốc: <b>{} đ</b>\n\
                      • Lợi nhuận ròng: <b>+{} đ</b>{}",
+                    escape_html(&server_tag),
                     completed.order_code,
                     escape_html(&completed.product_name),
                     completed.quantity,
@@ -616,19 +1142,20 @@ pub async fn purchase_partner_product(
 
             Ok(PartnerPurchaseOutcome {
                 order: completed,
-                items: buy_res.items,
+                items,
                 remaining_balance_vnd: updated_wallet.balance_vnd,
+                is_pending_manual: false,
             })
         }
         Err(upstream_err) => {
             let err_str = upstream_err.to_string();
             tracing::error!(
                 order_code = %order.order_code,
+                provider = %product.provider_code,
                 error = %err_str,
-                "Upstream Partner Shop buy failed; executing automatic 100% refund"
+                "Upstream provider buy failed; executing automatic 100% refund"
             );
 
-            // Phase 3 (Error path): ACID 100% refund to customer wallet + restore local stock
             let mut rtx = state.pool.begin().await?;
             let w_lock = wallet_repo::lock_by_user_id(&mut rtx, user.id).await?;
             let refund_idem = format!("partner_refund_{}", order.id);
@@ -653,15 +1180,15 @@ pub async fn purchase_partner_product(
             .await?;
             rtx.commit().await?;
 
-            // Urgent Admin notification so Admin can top up partner wallet or check stock
             if let Some(admin_id) = state.config.admin_telegram_id {
                 let alert = format!(
-                    "🚨 <b>[CẢNH BÁO] LỖI MUA HÀNG SHOP ĐỐI TÁC!</b>\n\n\
+                    "🚨 <b>[{}] LỖI ĐẨY ĐƠN TỰ ĐỘNG!</b>\n\n\
                      • Mã đơn: <code>{}</code>\n\
                      • Sản phẩm: <b>{}</b> x{}\n\
-                     • Lỗi từ đối tác: <i>{}</i>\n\n\
+                     • Lỗi nguồn: <i>{}</i>\n\n\
                      ↩️ Hệ thống đã <b>tự động hoàn 100% ({} đ)</b> về ví khách hàng.\n\
-                     👉 Kiểm tra số dư ví Shop đối tác hoặc tồn kho trong <code>/admin</code>!",
+                     👉 Kiểm tra số dư ví nguồn trong <code>/admin</code>!",
+                    escape_html(&server_tag),
                     order.order_code,
                     escape_html(&product.name),
                     quantity,
@@ -680,6 +1207,238 @@ pub async fn purchase_partner_product(
             ))
         }
     }
+}
+
+async fn notify_customer_partner_delivery(
+    state: &SharedState,
+    user_id: Uuid,
+    order: &PartnerOrder,
+    items: &[String],
+    support_handle: &str,
+) {
+    let Ok(Some(user)) = user_repo::find_by_id(&state.pool, user_id).await else {
+        return;
+    };
+    if user.telegram_id <= 0 {
+        return;
+    }
+    let items_block = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| format!("{}. <code>{}</code>", i + 1, escape_html(item)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let msg = format!(
+        "🎉 <b>ĐƠN HÀNG CỦA BẠN ĐÃ HOÀN TẤT!</b>\n\n\
+         • Mã đơn: <code>{}</code>\n\
+         • Sản phẩm: <b>{}</b> x{}\n\
+         • Thanh toán: <b>{} đ</b>\n\n\
+         🔑 <b>Thông tin sản phẩm (chạm để copy):</b>\n\
+         {}\n\n\
+         🛟 Hỗ trợ: {}",
+        order.order_code,
+        escape_html(&order.product_name),
+        order.quantity,
+        format_vnd(order.total_sell_price_vnd),
+        items_block,
+        messages::render_support_link_html(support_handle),
+    );
+    let _ = state
+        .bot
+        .send_message(ChatId(user.telegram_id), msg)
+        .parse_mode(ParseMode::Html)
+        .await;
+}
+
+/// Admin manually pushes a `PENDING` Server 2 / Server 3 order to its OWN provider API.
+pub async fn admin_push_partner_order_to_api(
+    state: &SharedState,
+    order_id: Uuid,
+) -> Result<(PartnerOrder, Vec<String>), AppError> {
+    let settings = settings_repo::get_settings(&state.pool).await?;
+    let order = partner_repo::mark_order_processing(&state.pool, order_id).await?;
+
+    match dispatch_to_owning_provider(
+        &settings,
+        &order.provider_code,
+        order.external_product_id,
+        &order.external_product_key,
+        order.quantity,
+        &order.order_code,
+        order.customer_email.as_deref(),
+    )
+    .await
+    {
+        Ok((items, upstream_code, _)) => {
+            let items_json =
+                serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
+            let (ct, nonce) = state.crypto.encrypt(&items_json)?;
+            let completed = partner_repo::mark_order_completed(
+                &state.pool,
+                order.id,
+                order.partner_product_id,
+                order.quantity,
+                &ct,
+                &nonce,
+                upstream_code.as_deref(),
+            )
+            .await?;
+
+            notify_customer_partner_delivery(
+                state,
+                completed.user_id,
+                &completed,
+                &items,
+                &settings.support_handle,
+            )
+            .await;
+
+            Ok((completed, items))
+        }
+        Err(err) => {
+            let err_str = err.to_string();
+            let _ = partner_repo::mark_order_error_note(
+                &state.pool,
+                order.id,
+                "PENDING",
+                &err_str,
+            )
+            .await;
+            Err(AppError::PaymentGateway(format!(
+                "Không thể đẩy đơn qua API ({err_str}). Đơn đã quay lại trạng thái PENDING để bạn xử lý hoặc hoàn tiền."
+            )))
+        }
+    }
+}
+
+/// Admin manually completes a `PENDING` / `PROCESSING` Server 2 / Server 3 order with custom delivered text.
+pub async fn admin_complete_partner_order_manual(
+    state: &SharedState,
+    order_id: Uuid,
+    delivered_text: &str,
+) -> Result<(PartnerOrder, Vec<String>), AppError> {
+    let clean_raw = delivered_text.trim();
+    if clean_raw.is_empty() {
+        return Err(AppError::Validation(
+            "Vui lòng nhập nội dung tài khoản / key / kết quả bàn giao cho khách.".to_string(),
+        ));
+    }
+    let order = partner_repo::find_order_by_id(&state.pool, order_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn hàng.".to_string()))?;
+    if !matches!(order.status.as_str(), "PENDING" | "PROCESSING") {
+        return Err(AppError::Conflict(
+            "Chỉ có thể bàn giao đơn đang ở trạng thái PENDING hoặc PROCESSING.".to_string(),
+        ));
+    }
+
+    let settings = settings_repo::get_settings(&state.pool).await?;
+    let items: Vec<String> = clean_raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| messages::sanitize_telegram_handles(s, &settings.support_handle))
+        .collect();
+
+    let items_json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
+    let (ct, nonce) = state.crypto.encrypt(&items_json)?;
+    let completed = partner_repo::mark_order_completed(
+        &state.pool,
+        order.id,
+        order.partner_product_id,
+        order.quantity,
+        &ct,
+        &nonce,
+        Some("MANUAL"),
+    )
+    .await?;
+
+    notify_customer_partner_delivery(
+        state,
+        completed.user_id,
+        &completed,
+        &items,
+        &settings.support_handle,
+    )
+    .await;
+
+    Ok((completed, items))
+}
+
+/// Admin manually refunds a `PENDING` / `PROCESSING` Server 2 / Server 3 order (100% ACID refund).
+pub async fn admin_refund_partner_order(
+    state: &SharedState,
+    order_id: Uuid,
+    reason: &str,
+) -> Result<PartnerOrder, AppError> {
+    let clean_reason = reason.trim();
+    if clean_reason.is_empty() {
+        return Err(AppError::Validation(
+            "Vui lòng nhập lý do hoàn tiền.".to_string(),
+        ));
+    }
+    let order = partner_repo::find_order_by_id(&state.pool, order_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn hàng.".to_string()))?;
+    if !matches!(order.status.as_str(), "PENDING" | "PROCESSING") {
+        return Err(AppError::Conflict(
+            "Đơn hàng đã hoàn tất hoặc đã hoàn tiền trước đó.".to_string(),
+        ));
+    }
+
+    let settings = settings_repo::get_settings(&state.pool).await?;
+    let mut rtx = state.pool.begin().await?;
+    let w_lock = wallet_repo::lock_by_user_id(&mut rtx, order.user_id).await?;
+    let refund_idem = format!("partner_admin_refund_{}", order.id);
+    let refund_desc = format!("Hoàn 100% tiền đơn {} — {}", order.order_code, clean_reason);
+    let updated_wallet = wallet_repo::credit_wallet(
+        &mut rtx,
+        &w_lock,
+        order.total_sell_price_vnd,
+        false,
+        "ORDER_REFUND",
+        &refund_idem,
+        &refund_desc,
+    )
+    .await?;
+    let refunded = partner_repo::mark_order_refunded_tx(
+        &mut rtx,
+        order.id,
+        order.partner_product_id,
+        order.quantity,
+        clean_reason,
+    )
+    .await?;
+    rtx.commit().await?;
+
+    if let Ok(Some(user)) = user_repo::find_by_id(&state.pool, order.user_id).await {
+        if user.telegram_id > 0 {
+            let safe_reason = messages::format_safe_telegram_html(clean_reason, &settings.support_handle);
+            let customer_msg = format!(
+                "↩️ <b>ĐƠN HÀNG ĐÃ ĐƯỢC HOÀN TIỀN 100%</b>\n\n\
+                 • Mã đơn: <code>{}</code>\n\
+                 • Sản phẩm: <b>{}</b> x{}\n\
+                 • Số tiền hoàn lại ví: <b>+{} đ</b>\n\
+                 • Số dư ví hiện tại: <b>{} đ</b>\n\
+                 • Lý do: <i>{}</i>\n\n\
+                 🛟 Hỗ trợ: {}",
+                refunded.order_code,
+                escape_html(&refunded.product_name),
+                refunded.quantity,
+                format_vnd(refunded.total_sell_price_vnd),
+                format_vnd(updated_wallet.balance_vnd),
+                safe_reason,
+                messages::render_support_link_html(&settings.support_handle),
+            );
+            let _ = state
+                .bot
+                .send_message(ChatId(user.telegram_id), customer_msg)
+                .parse_mode(ParseMode::Html)
+                .await;
+        }
+    }
+
+    Ok(refunded)
 }
 
 /// Decrypt delivered items for a completed PartnerOrder.

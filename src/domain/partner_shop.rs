@@ -6,15 +6,22 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct PartnerProduct {
     pub id: Uuid,
+    pub provider_code: String,
     pub external_id: i64,
+    pub external_key: String,
     pub name: String,
     pub description: String,
     pub product_type: String,
     pub emoji: String,
     pub image_url: Option<String>,
+    pub category_id: Option<String>,
     pub category_name: Option<String>,
     pub category_emoji: Option<String>,
     pub category_sort: i32,
+    pub product_position: i32,
+    pub delivery_mode: String,
+    pub is_upgrade_account: bool,
+    pub requires_customer_email: bool,
     pub partner_price_vnd: i64,
     pub custom_markup_vnd: Option<i64>,
     pub sell_price_vnd: i64,
@@ -28,10 +35,12 @@ pub struct PartnerProduct {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Customer-safe view of a synced Partner Shop product (never exposes partner cost or profit margin).
+/// Customer-safe view of a synced Partner Shop product (never exposes partner cost, profit margin, or upstream brand names).
 #[derive(Debug, Clone, Serialize)]
 pub struct PublicPartnerProduct {
     pub id: Uuid,
+    pub provider_code: String,
+    pub server_number: u8,
     pub name: String,
     pub description: String,
     pub product_type: String,
@@ -39,6 +48,8 @@ pub struct PublicPartnerProduct {
     pub image_url: Option<String>,
     pub category_name: Option<String>,
     pub category_emoji: Option<String>,
+    pub delivery_mode: String,
+    pub requires_customer_email: bool,
     pub sell_price_vnd: i64,
     pub stock: i32,
     pub sold_count: i32,
@@ -48,8 +59,16 @@ pub struct PublicPartnerProduct {
 
 impl From<PartnerProduct> for PublicPartnerProduct {
     fn from(p: PartnerProduct) -> Self {
+        let is_s2 = p.provider_code == "altivox";
+        let needs_email = p.requires_customer_email || p.delivery_mode == "add_mail";
         Self {
             id: p.id,
+            provider_code: if is_s2 {
+                "server_2".to_string()
+            } else {
+                "server_3".to_string()
+            },
+            server_number: if is_s2 { 2 } else { 3 },
             name: p.name,
             description: p.description,
             product_type: p.product_type,
@@ -57,6 +76,8 @@ impl From<PartnerProduct> for PublicPartnerProduct {
             image_url: p.image_url,
             category_name: p.category_name,
             category_emoji: p.category_emoji,
+            delivery_mode: p.delivery_mode,
+            requires_customer_email: needs_email,
             sell_price_vnd: p.sell_price_vnd,
             stock: p.stock,
             sold_count: p.sold_count,
@@ -72,7 +93,11 @@ pub struct PartnerOrder {
     pub order_code: String,
     pub user_id: Uuid,
     pub partner_product_id: Uuid,
+    pub provider_code: String,
     pub external_product_id: i64,
+    pub external_product_key: String,
+    pub upstream_order_code: Option<String>,
+    pub customer_email: Option<String>,
     pub product_name: String,
     pub quantity: i32,
     pub unit_partner_price_vnd: i64,

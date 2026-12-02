@@ -130,38 +130,59 @@ pub struct PublicStoreSettings {
 }
 
 #[derive(Debug, Serialize)]
+pub struct PublicServerInfo {
+    pub server_number: u8,
+    pub label: String,
+    pub visible: bool,
+    pub product_count: usize,
+}
+
+#[derive(Debug, Serialize)]
 pub struct WebCatalogRes {
+    pub servers: Vec<PublicServerInfo>,
     pub plans: Vec<GeminiPlan>,
     pub partner_products: Vec<PublicPartnerProduct>,
     pub settings: PublicStoreSettings,
 }
 
-/// Public catalog endpoint (`GET /api/v1/web/catalog`) — zero sensitive fields exposed.
+/// Public catalog endpoint (`GET /api/v1/web/catalog`) — zero sensitive fields or closed servers exposed.
 pub async fn get_catalog(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
 ) -> Result<ApiResponse<WebCatalogRes>, AppError> {
     let s = settings_repo::get_settings(&state.pool).await?;
-    let plans: Vec<GeminiPlan> = plan_repo::list_active_plans(&state.pool)
-        .await?
-        .into_iter()
-        .map(|mut p| {
-            p.name = crate::bot::messages::sanitize_telegram_handles(&p.name, &s.support_handle);
-            p.description_note = crate::bot::messages::sanitize_telegram_handles(
-                &p.description_note,
-                &s.support_handle,
-            );
-            p.maintenance_note = crate::bot::messages::sanitize_telegram_handles(
-                &p.maintenance_note,
-                &s.support_handle,
-            );
-            p
-        })
-        .collect();
+    let plans: Vec<GeminiPlan> = if s.server1_visible {
+        plan_repo::list_active_plans(&state.pool)
+            .await?
+            .into_iter()
+            .map(|mut p| {
+                p.name = crate::bot::messages::sanitize_telegram_handles(&p.name, &s.support_handle);
+                p.description_note = crate::bot::messages::sanitize_telegram_handles(
+                    &p.description_note,
+                    &s.support_handle,
+                );
+                p.maintenance_note = crate::bot::messages::sanitize_telegram_handles(
+                    &p.maintenance_note,
+                    &s.support_handle,
+                );
+                p
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let partner_products: Vec<PublicPartnerProduct> = partner_repo::list_active_products(&state.pool)
         .await
         .unwrap_or_default()
         .into_iter()
+        .filter(|p| {
+            if p.provider_code == "altivox" {
+                s.server2_visible
+            } else {
+                s.server3_visible
+            }
+        })
         .map(|mut p| {
             p.name = crate::bot::messages::sanitize_telegram_handles(&p.name, &s.support_handle);
             p.description =
@@ -170,9 +191,37 @@ pub async fn get_catalog(
                 &p.maintenance_note,
                 &s.support_handle,
             );
+            p.category_name = p
+                .category_name
+                .map(|c| crate::bot::messages::sanitize_telegram_handles(&c, &s.support_handle));
             PublicPartnerProduct::from(p)
         })
         .collect();
+
+    let s1_count = plans.len();
+    let s2_count = partner_products.iter().filter(|p| p.server_number == 2).count();
+    let s3_count = partner_products.iter().filter(|p| p.server_number == 3).count();
+
+    let servers = vec![
+        PublicServerInfo {
+            server_number: 1,
+            label: s.server1_label.clone(),
+            visible: s.server1_visible && s1_count > 0,
+            product_count: s1_count,
+        },
+        PublicServerInfo {
+            server_number: 2,
+            label: s.server2_label.clone(),
+            visible: s.server2_visible && s2_count > 0,
+            product_count: s2_count,
+        },
+        PublicServerInfo {
+            server_number: 3,
+            label: s.server3_label.clone(),
+            visible: s.server3_visible && s3_count > 0,
+            product_count: s3_count,
+        },
+    ];
 
     let public_settings = PublicStoreSettings {
         support_handle: s.support_handle.clone(),
@@ -186,11 +235,12 @@ pub async fn get_catalog(
 
     Ok(ApiResponse::ok(
         WebCatalogRes {
+            servers,
             plans,
             partner_products,
             settings: public_settings,
         },
-        "Tải danh sách gói dịch vụ thành công",
+        "Tải danh sách sản phẩm thành công",
         ctx.request_id,
     ))
 }
@@ -549,6 +599,13 @@ pub async fn web_create_order(
     Extension(WebAuthUser(user)): Extension<WebAuthUser>,
     Json(payload): Json<WebCreateOrderReq>,
 ) -> Result<ApiResponse<WebCreateOrderRes>, AppError> {
+    let pre_settings = settings_repo::get_settings(&state.pool).await?;
+    if !pre_settings.server1_visible {
+        return Err(AppError::Maintenance(format!(
+            "{} hiện đang tạm đóng. Vui lòng chọn Server khác hoặc thử lại sau.",
+            pre_settings.server1_label
+        )));
+    }
     let outcome = state
         .activation_service
         .submit_activation_order_for_user(
@@ -803,14 +860,17 @@ pub async fn web_wallet_transactions(
 pub struct WebBuyPartnerReq {
     pub product_id: Uuid,
     pub quantity: i32,
+    pub customer_email: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct WebPartnerOrderView {
     pub id: Uuid,
     pub order_code: String,
+    pub server_number: u8,
     pub product_name: String,
     pub quantity: i32,
+    pub customer_email: Option<String>,
     pub total_sell_price_vnd: i64,
     pub status: String,
     pub items: Vec<String>,
@@ -824,7 +884,7 @@ pub struct WebBuyPartnerRes {
     pub remaining_balance_vnd: i64,
 }
 
-/// Purchase a synced Partner Shop product (account/key) directly from Website with instant delivery.
+/// Purchase a Server 2 / Server 3 product from Website (auto instant delivery or manual PENDING).
 pub async fn web_buy_partner_product(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -836,16 +896,27 @@ pub async fn web_buy_partner_product(
         user,
         payload.product_id,
         payload.quantity,
+        payload.customer_email,
     )
     .await?;
+
+    let msg = if outcome.is_pending_manual {
+        "Đặt đơn thành công! Đơn hàng đã chuyển cho quản trị viên xử lý và sẽ báo lại ngay."
+    } else {
+        "Mua sản phẩm thành công! Thông tin đã được bàn giao ngay."
+    };
+
+    let srv_num = if outcome.order.provider_code == "altivox" { 2 } else { 3 };
 
     Ok(ApiResponse::created(
         WebBuyPartnerRes {
             order: WebPartnerOrderView {
                 id: outcome.order.id,
                 order_code: outcome.order.order_code,
+                server_number: srv_num,
                 product_name: outcome.order.product_name,
                 quantity: outcome.order.quantity,
+                customer_email: outcome.order.customer_email,
                 total_sell_price_vnd: outcome.order.total_sell_price_vnd,
                 status: outcome.order.status,
                 items: outcome.items,
@@ -854,27 +925,37 @@ pub async fn web_buy_partner_product(
             },
             remaining_balance_vnd: outcome.remaining_balance_vnd,
         },
-        "Mua sản phẩm thành công! Thông tin tài khoản/key đã được giao ngay.",
+        msg,
         ctx.request_id,
     ))
 }
 
-/// List ONLY the authenticated user's own Partner Shop orders with decrypted delivered items.
+/// List ONLY the authenticated user's own Server 2 / Server 3 orders with sanitized delivered items.
 pub async fn web_list_partner_orders(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
     Extension(WebAuthUser(user)): Extension<WebAuthUser>,
 ) -> Result<ApiResponse<Vec<WebPartnerOrderView>>, AppError> {
+    let support_handle = settings_repo::get_settings(&state.pool)
+        .await
+        .map(|s| s.support_handle)
+        .unwrap_or_else(|_| state.config.support_handle.clone());
     let orders = partner_repo::list_orders_by_user(&state.pool, user.id, 30).await?;
     let views: Vec<WebPartnerOrderView> = orders
         .into_iter()
         .map(|o| {
-            let items = partner_shop_service::decrypt_order_items(&state, &o);
+            let items: Vec<String> = partner_shop_service::decrypt_order_items(&state, &o)
+                .into_iter()
+                .map(|line| crate::bot::messages::sanitize_telegram_handles(&line, &support_handle))
+                .collect();
+            let srv_num = if o.provider_code == "altivox" { 2 } else { 3 };
             WebPartnerOrderView {
                 id: o.id,
                 order_code: o.order_code,
+                server_number: srv_num,
                 product_name: o.product_name,
                 quantity: o.quantity,
+                customer_email: o.customer_email,
                 total_sell_price_vnd: o.total_sell_price_vnd,
                 status: o.status,
                 items,

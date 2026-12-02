@@ -4,7 +4,8 @@ use teloxide::types::{
 use url::Url;
 
 use crate::domain::{
-    gemini_plan::GeminiPlan, partner_shop::PartnerProduct, wallet::format_vnd,
+    gemini_plan::GeminiPlan, partner_shop::PartnerProduct, settings::AppSettings,
+    wallet::format_vnd,
 };
 
 pub const BTN_PRODUCTS: &str = "🛍️ Sản phẩm";
@@ -32,7 +33,171 @@ pub fn main_reply_keyboard() -> KeyboardMarkup {
     .persistent()
 }
 
-/// Unified inline keyboard listing ALL store products (both local plans & synced account/key products).
+/// Server selector shown first when customer taps `🛍️ Sản phẩm` (zero supplier names exposed).
+pub fn server_selection_keyboard(
+    settings: &AppSettings,
+    s1_count: usize,
+    s2_count: usize,
+    s3_count: usize,
+) -> InlineKeyboardMarkup {
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    if settings.server1_visible && s1_count > 0 {
+        rows.push(vec![InlineKeyboardButton::callback(
+            format!("⚡ {} ({s1_count} sản phẩm)", settings.server1_label),
+            "srv:1",
+        )]);
+    }
+    if settings.server2_visible && s2_count > 0 {
+        rows.push(vec![InlineKeyboardButton::callback(
+            format!("🚀 {} ({s2_count} sản phẩm)", settings.server2_label),
+            "srv:2",
+        )]);
+    }
+    if settings.server3_visible && s3_count > 0 {
+        rows.push(vec![InlineKeyboardButton::callback(
+            format!("🛒 {} ({s3_count} sản phẩm)", settings.server3_label),
+            "srv:3",
+        )]);
+    }
+    rows.push(vec![InlineKeyboardButton::callback(
+        "⬅️ Quay lại menu chính",
+        "back:home",
+    )]);
+    InlineKeyboardMarkup::new(rows)
+}
+
+/// Product list keyboard for Server 1 (`gemini_plans`).
+pub fn server1_plans_keyboard(plans: &[GeminiPlan]) -> InlineKeyboardMarkup {
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = plans
+        .iter()
+        .map(|p| {
+            let label = if p.is_maintenance {
+                format!("🔧 {} (Bảo trì) — {}đ", p.name, format_vnd(p.price_vnd))
+            } else if p.available_stock <= 0 {
+                format!("🔹 {} — {}đ (Hết hàng)", p.name, format_vnd(p.price_vnd))
+            } else {
+                format!(
+                    "🔹 {} — {}đ [Còn {}]",
+                    p.name,
+                    format_vnd(p.price_vnd),
+                    p.available_stock
+                )
+            };
+            vec![InlineKeyboardButton::callback(label, format!("plan:{}", p.id))]
+        })
+        .collect();
+
+    rows.push(vec![
+        InlineKeyboardButton::callback("⬅️ Chọn Server khác", "back:plans"),
+        InlineKeyboardButton::callback("🏠 Menu chính", "back:home"),
+    ]);
+    InlineKeyboardMarkup::new(rows)
+}
+
+/// 3-column Inline Keyboard Category Grid for Server 2 / Server 3.
+pub fn partner_categories_grid_keyboard(
+    provider_short: &str,
+    categories: &[(String, String)],
+) -> InlineKeyboardMarkup {
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    for chunk in categories.chunks(3) {
+        let mut row = Vec::with_capacity(chunk.len());
+        for (offset, (emoji, cat_name)) in chunk.iter().enumerate() {
+            let idx = rows.len() * 3 + offset;
+            let icon = if emoji.is_empty() { "📦" } else { emoji.as_str() };
+            let btn = InlineKeyboardButton::callback(
+                format!("{icon} {cat_name}"),
+                format!("pcat:{provider_short}:{idx}:0"),
+            );
+            row.push(btn);
+        }
+        rows.push(row);
+    }
+
+    rows.push(vec![
+        InlineKeyboardButton::callback("⬅️ Chọn Server khác", "back:plans"),
+        InlineKeyboardButton::callback("🏠 Menu chính", "back:home"),
+    ]);
+    InlineKeyboardMarkup::new(rows)
+}
+
+/// Paginated product list inside a selected category (8 items per page, in-stock first).
+pub fn partner_category_products_keyboard(
+    provider_short: &str,
+    cat_idx: usize,
+    products: &[PartnerProduct],
+    page: usize,
+) -> InlineKeyboardMarkup {
+    const PER_PAGE: usize = 8;
+    let total = products.len();
+    let total_pages = total.div_ceil(PER_PAGE).max(1);
+    let safe_page = page.min(total_pages - 1);
+    let start = safe_page * PER_PAGE;
+    let end = (start + PER_PAGE).min(total);
+
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = products[start..end]
+        .iter()
+        .map(|p| {
+            let icon = if p.is_maintenance {
+                "🔧"
+            } else if p.stock <= 0 {
+                "❌"
+            } else if !p.emoji.is_empty() {
+                p.emoji.as_str()
+            } else {
+                "🔹"
+            };
+            let label = if p.is_maintenance {
+                format!("{icon} {} (Bảo trì) — {}đ", p.name, format_vnd(p.sell_price_vnd))
+            } else if p.stock <= 0 {
+                format!("{icon} {} — {}đ (Hết hàng)", p.name, format_vnd(p.sell_price_vnd))
+            } else {
+                format!(
+                    "{icon} {} — {}đ [Còn {}]",
+                    p.name,
+                    format_vnd(p.sell_price_vnd),
+                    p.stock
+                )
+            };
+            vec![InlineKeyboardButton::callback(label, format!("pprod:{}", p.id))]
+        })
+        .collect();
+
+    if total_pages > 1 {
+        let mut nav_row = Vec::new();
+        if safe_page > 0 {
+            nav_row.push(InlineKeyboardButton::callback(
+                "⬅️ Trước",
+                format!("pcat:{provider_short}:{cat_idx}:{}", safe_page - 1),
+            ));
+        }
+        nav_row.push(InlineKeyboardButton::callback(
+            format!("📄 {}/{}", safe_page + 1, total_pages),
+            format!("pcat:{provider_short}:{cat_idx}:{safe_page}"),
+        ));
+        if safe_page + 1 < total_pages {
+            nav_row.push(InlineKeyboardButton::callback(
+                "Sau ➡️",
+                format!("pcat:{provider_short}:{cat_idx}:{}", safe_page + 1),
+            ));
+        }
+        rows.push(nav_row);
+    }
+
+    let srv_cb = if provider_short == "s2" {
+        "srv:2"
+    } else {
+        "srv:3"
+    };
+    rows.push(vec![
+        InlineKeyboardButton::callback("⏪ Danh mục khác", srv_cb),
+        InlineKeyboardButton::callback("⬅️ Chọn Server", "back:plans"),
+    ]);
+
+    InlineKeyboardMarkup::new(rows)
+}
+
+/// Unified inline keyboard listing ALL store products (retained for backward compatibility).
 pub fn unified_products_keyboard(
     plans: &[GeminiPlan],
     partner_products: &[PartnerProduct],
@@ -109,8 +274,8 @@ pub fn plan_detail_keyboard(plan_id: &str, guide_url: &str, form_mode: &str) -> 
     }
 
     rows.push(vec![
-        InlineKeyboardButton::callback("⏪ Chọn sản phẩm khác", "back:plans"),
-        InlineKeyboardButton::callback("⬅️ Menu chính", "back:home"),
+        InlineKeyboardButton::callback("⏪ Sản phẩm Server 1", "srv:1"),
+        InlineKeyboardButton::callback("⬅️ Chọn Server", "back:plans"),
     ]);
 
     InlineKeyboardMarkup::new(rows)
@@ -281,43 +446,51 @@ pub fn partner_shop_list_keyboard(products: &[PartnerProduct]) -> InlineKeyboard
     InlineKeyboardMarkup::new(rows)
 }
 
-/// Inline keyboard with instant-buy quantity buttons under a Partner Shop product card.
+/// Inline keyboard with instant-buy quantity buttons under a Server 2 / Server 3 product card.
 pub fn partner_product_detail_keyboard(product: &PartnerProduct) -> InlineKeyboardMarkup {
     let mut rows = Vec::new();
     let pid = product.id;
 
-    let mut buy_row1 = vec![InlineKeyboardButton::callback(
-        format!("🛒 Mua 1 ({}đ)", format_vnd(product.sell_price_vnd)),
-        format!("pbuy:{pid}:1"),
-    )];
-    if product.stock >= 2 {
-        buy_row1.push(InlineKeyboardButton::callback(
-            format!("🛒 Mua 2 ({}đ)", format_vnd(product.sell_price_vnd * 2)),
-            format!("pbuy:{pid}:2"),
-        ));
-    }
-    rows.push(buy_row1);
+    if !product.is_maintenance && product.stock > 0 {
+        let mut buy_row1 = vec![InlineKeyboardButton::callback(
+            format!("🛒 Mua 1 ({}đ)", format_vnd(product.sell_price_vnd)),
+            format!("pbuy:{pid}:1"),
+        )];
+        if product.stock >= 2 {
+            buy_row1.push(InlineKeyboardButton::callback(
+                format!("🛒 Mua 2 ({}đ)", format_vnd(product.sell_price_vnd * 2)),
+                format!("pbuy:{pid}:2"),
+            ));
+        }
+        rows.push(buy_row1);
 
-    let mut buy_row2 = Vec::new();
-    if product.stock >= 3 {
-        buy_row2.push(InlineKeyboardButton::callback(
-            format!("🛒 Mua 3 ({}đ)", format_vnd(product.sell_price_vnd * 3)),
-            format!("pbuy:{pid}:3"),
-        ));
-    }
-    if product.stock >= 5 {
-        buy_row2.push(InlineKeyboardButton::callback(
-            format!("🛒 Mua 5 ({}đ)", format_vnd(product.sell_price_vnd * 5)),
-            format!("pbuy:{pid}:5"),
-        ));
-    }
-    if !buy_row2.is_empty() {
-        rows.push(buy_row2);
+        let mut buy_row2 = Vec::new();
+        if product.stock >= 3 {
+            buy_row2.push(InlineKeyboardButton::callback(
+                format!("🛒 Mua 3 ({}đ)", format_vnd(product.sell_price_vnd * 3)),
+                format!("pbuy:{pid}:3"),
+            ));
+        }
+        if product.stock >= 5 {
+            buy_row2.push(InlineKeyboardButton::callback(
+                format!("🛒 Mua 5 ({}đ)", format_vnd(product.sell_price_vnd * 5)),
+                format!("pbuy:{pid}:5"),
+            ));
+        }
+        if !buy_row2.is_empty() {
+            rows.push(buy_row2);
+        }
     }
 
+    let srv_cb = if product.provider_code == "altivox" {
+        "srv:2"
+    } else {
+        "srv:3"
+    };
     rows.push(vec![
-        InlineKeyboardButton::callback("⏪ Sản phẩm khác", "back:plans"),
-        InlineKeyboardButton::callback("⬅️ Menu chính", "back:home"),
+        InlineKeyboardButton::callback("⏪ Danh mục", srv_cb),
+        InlineKeyboardButton::callback("⬅️ Chọn Server", "back:plans"),
+        InlineKeyboardButton::callback("🏠 Menu", "back:home"),
     ]);
 
     InlineKeyboardMarkup::new(rows)

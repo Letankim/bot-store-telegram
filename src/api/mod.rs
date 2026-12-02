@@ -33,6 +33,10 @@ pub fn build_router(state: SharedState) -> Router {
         .route("/users/{user_id}/wallet/adjust", post(admin::adjust_user_wallet))
         .route("/users/{user_id}/ban", post(admin::toggle_user_ban))
         .route("/users/{user_id}/transactions", get(admin::list_user_transactions))
+        .route("/servers/visibility", put(admin::update_servers_visibility))
+        .route("/source2/settings", put(admin::update_source2_settings))
+        .route("/source2/balance", get(admin::get_source2_balance))
+        .route("/source2/sync", post(admin::sync_source2_now))
         .route("/partner-shop/settings", put(admin::update_partner_shop_settings))
         .route("/partner-shop/sync-config", get(admin::get_partner_sync_config))
         .route("/partner-shop/balance", get(admin::get_partner_shop_balance))
@@ -41,6 +45,9 @@ pub fn build_router(state: SharedState) -> Router {
         .route("/partner-shop/products", get(admin::list_partner_shop_products))
         .route("/partner-shop/products/{product_id}", put(admin::update_partner_shop_product))
         .route("/partner-shop/orders", get(admin::list_partner_shop_orders))
+        .route("/partner-shop/orders/{order_id}/push-api", post(admin::push_partner_order_api))
+        .route("/partner-shop/orders/{order_id}/complete", post(admin::complete_partner_order))
+        .route("/partner-shop/orders/{order_id}/refund", post(admin::refund_partner_order))
         .route("/partner-shop/ingest-message", post(admin::ingest_partner_message))
         .route_layer(axum_mw::from_fn_with_state(
             state.clone(),
