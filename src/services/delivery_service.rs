@@ -188,11 +188,86 @@ async fn send_photo_helper(
     req.await.is_ok()
 }
 
-/// Send formatted 1-2 bubble Telegram delivery (+ optional image attachment) to customer.
-/// Guarantees automatic fallback to text if image sending fails or caption exceeds Telegram's 1024-char limit.
-pub async fn send_formatted_delivery_to_telegram(
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeliveryReceipt {
+    pub sent_to_customer: bool,
+    pub sent_to_admin: bool,
+}
+
+pub fn format_completion_feedback(prefix: &str, receipt: DeliveryReceipt, has_admin_tg: bool) -> String {
+    match (receipt.sent_to_customer, receipt.sent_to_admin) {
+        (true, true) => format!("{prefix} & gửi tin nhắn Telegram cho cả khách hàng và Admin!"),
+        (true, false) if has_admin_tg => {
+            format!("{prefix} & gửi Telegram cho khách (không gửi được bản sao cho Admin).")
+        }
+        (true, false) => format!("{prefix} & gửi tin nhắn Telegram cho khách hàng!"),
+        (false, true) => {
+            format!("{prefix} & gửi bản sao cho Admin (khách Web hoặc chưa nhận được Telegram).")
+        }
+        (false, false) => format!("{prefix} (đã lưu vào lịch sử đơn hàng)."),
+    }
+}
+
+pub fn build_admin_mirror_header(
+    order_code: &str,
+    product_name: &str,
+    quantity: i32,
+    customer_label: &str,
+    customer_telegram_id: Option<i64>,
+    sent_to_customer: bool,
+    is_same_as_admin: bool,
+) -> String {
+    let valid_tg_id = customer_telegram_id.filter(|&id| id > 0);
+    let clean_label = if customer_label.trim().is_empty() {
+        "Khách hàng"
+    } else {
+        customer_label.trim()
+    };
+
+    let customer_ident = if let Some(tg_id) = valid_tg_id {
+        format!(
+            "<b>{}</b> (TG ID: <code>{}</code>)",
+            escape_html(clean_label),
+            tg_id
+        )
+    } else {
+        format!(
+            "<b>{}</b> (Khách Web — chưa liên kết Telegram)",
+            escape_html(clean_label)
+        )
+    };
+
+    let status_line = if valid_tg_id.is_none() {
+        "ℹ️ Khách đặt qua Web (đã lưu vào Lịch sử đơn Web)"
+    } else if sent_to_customer {
+        "✅ Đã gửi Telegram cho khách thành công"
+    } else {
+        "⚠️ Chưa gửi được tới khách (khách có thể đã chặn bot)"
+    };
+
+    let footer_line = if is_same_as_admin && sent_to_customer {
+        "ℹ️ <i>Tài khoản nhận đơn trùng với Admin nên tin nhắn thực tế đã hiển thị ngay phía trên.</i>"
+    } else {
+        "👇 <i>Nội dung thực tế khách nhận được ở ngay bên dưới:</i>"
+    };
+
+    format!(
+        "🛡️ <b>[ADMIN] BẢN SAO GIAO HÀNG ĐƠN #<code>{}</code></b>\n\
+         • Sản phẩm: <b>{}</b> x{}\n\
+         • Khách hàng: {}\n\
+         • Trạng thái gửi khách: {}\n\n\
+         {}",
+        escape_html(order_code),
+        escape_html(product_name),
+        quantity.max(1),
+        customer_ident,
+        status_line,
+        footer_line,
+    )
+}
+
+async fn resolve_and_render_for_order(
     state: &SharedState,
-    telegram_id: i64,
     ctx: &DeliveryContext,
     product_template: &str,
     product_info_note: &str,
@@ -200,11 +275,7 @@ pub async fn send_formatted_delivery_to_telegram(
     template_override: Option<&str>,
     info_note_override: Option<&str>,
     image_url_override: Option<&str>,
-) -> bool {
-    if telegram_id <= 0 {
-        return false;
-    }
-
+) -> (String, Option<String>, String) {
     let settings = settings_repo::get_settings(&state.pool).await.ok();
     let def_tpl = settings
         .as_ref()
@@ -224,14 +295,23 @@ pub async fn send_formatted_delivery_to_telegram(
     let eff_img = resolve_effective_str(image_url_override, product_image_url, def_img);
 
     let (primary_html, secondary_html) = render_delivery_messages(&eff_tpl, &eff_info, ctx);
+    (primary_html, secondary_html, eff_img)
+}
 
-    let chat_id = ChatId(telegram_id);
+async fn send_rendered_bubbles_to_chat(
+    state: &SharedState,
+    chat_id: ChatId,
+    primary_html: &str,
+    secondary_html: Option<&str>,
+    eff_img: &str,
+    extract_link: Option<&str>,
+) -> bool {
     let mut msg1 = state
         .bot
-        .send_message(chat_id, primary_html)
+        .send_message(chat_id, primary_html.to_string())
         .parse_mode(ParseMode::Html);
 
-    if let Some(ref link) = ctx.extract_link {
+    if let Some(link) = extract_link {
         if let Ok(parsed_url) = Url::parse(link) {
             msg1 = msg1.reply_markup(InlineKeyboardMarkup::new(vec![vec![
                 InlineKeyboardButton::url("🔗 Mở link ưu đãi ngay", parsed_url),
@@ -243,36 +323,161 @@ pub async fn send_formatted_delivery_to_telegram(
 
     if !eff_img.is_empty() {
         match secondary_html {
-            Some(ref sec) if sec.chars().count() <= 950 => {
-                if !send_photo_helper(state, chat_id, &eff_img, Some(sec)).await {
+            Some(sec) if sec.chars().count() <= 950 => {
+                if !send_photo_helper(state, chat_id, eff_img, Some(sec)).await {
                     let _ = state
                         .bot
-                        .send_message(chat_id, sec.clone())
+                        .send_message(chat_id, sec.to_string())
                         .parse_mode(ParseMode::Html)
                         .await;
                 }
             }
-            Some(ref sec) => {
-                let _ = send_photo_helper(state, chat_id, &eff_img, None).await;
+            Some(sec) => {
+                let _ = send_photo_helper(state, chat_id, eff_img, None).await;
                 let _ = state
                     .bot
-                    .send_message(chat_id, sec.clone())
+                    .send_message(chat_id, sec.to_string())
                     .parse_mode(ParseMode::Html)
                     .await;
             }
             None => {
-                let _ = send_photo_helper(state, chat_id, &eff_img, None).await;
+                let _ = send_photo_helper(state, chat_id, eff_img, None).await;
             }
         }
     } else if let Some(sec) = secondary_html {
         let _ = state
             .bot
-            .send_message(chat_id, sec)
+            .send_message(chat_id, sec.to_string())
             .parse_mode(ParseMode::Html)
             .await;
     }
 
     sent_primary
+}
+
+/// Send formatted 1-2 bubble Telegram delivery (+ optional image attachment) to customer.
+/// Guarantees automatic fallback to text if image sending fails or caption exceeds Telegram's 1024-char limit.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_formatted_delivery_to_telegram(
+    state: &SharedState,
+    telegram_id: i64,
+    ctx: &DeliveryContext,
+    product_template: &str,
+    product_info_note: &str,
+    product_image_url: &str,
+    template_override: Option<&str>,
+    info_note_override: Option<&str>,
+    image_url_override: Option<&str>,
+) -> bool {
+    if telegram_id <= 0 {
+        return false;
+    }
+
+    let (primary_html, secondary_html, eff_img) = resolve_and_render_for_order(
+        state,
+        ctx,
+        product_template,
+        product_info_note,
+        product_image_url,
+        template_override,
+        info_note_override,
+        image_url_override,
+    )
+    .await;
+
+    send_rendered_bubbles_to_chat(
+        state,
+        ChatId(telegram_id),
+        &primary_html,
+        secondary_html.as_deref(),
+        &eff_img,
+        ctx.extract_link.as_deref(),
+    )
+    .await
+}
+
+/// Send formatted Telegram delivery to customer AND simultaneously send an identical mirror copy
+/// (+ delivery status header) to `ADMIN_TELEGRAM_ID` so Admin can see exactly what the customer received.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_formatted_delivery_with_admin_copy(
+    state: &SharedState,
+    customer_telegram_id: Option<i64>,
+    customer_label: &str,
+    ctx: &DeliveryContext,
+    product_template: &str,
+    product_info_note: &str,
+    product_image_url: &str,
+    template_override: Option<&str>,
+    info_note_override: Option<&str>,
+    image_url_override: Option<&str>,
+) -> DeliveryReceipt {
+    let (primary_html, secondary_html, eff_img) = resolve_and_render_for_order(
+        state,
+        ctx,
+        product_template,
+        product_info_note,
+        product_image_url,
+        template_override,
+        info_note_override,
+        image_url_override,
+    )
+    .await;
+
+    let valid_customer_tg = customer_telegram_id.filter(|&id| id > 0);
+    let sent_to_customer = if let Some(tg_id) = valid_customer_tg {
+        send_rendered_bubbles_to_chat(
+            state,
+            ChatId(tg_id),
+            &primary_html,
+            secondary_html.as_deref(),
+            &eff_img,
+            ctx.extract_link.as_deref(),
+        )
+        .await
+    } else {
+        false
+    };
+
+    let sent_to_admin = if let Some(admin_id) = state.config.admin_telegram_id {
+        let is_same_as_admin = valid_customer_tg == Some(admin_id);
+        let header_html = build_admin_mirror_header(
+            &ctx.order_code,
+            &ctx.product_name,
+            ctx.quantity,
+            customer_label,
+            valid_customer_tg,
+            sent_to_customer,
+            is_same_as_admin,
+        );
+        let header_ok = state
+            .bot
+            .send_message(ChatId(admin_id), header_html)
+            .parse_mode(ParseMode::Html)
+            .await
+            .is_ok();
+
+        let mirror_ok = if is_same_as_admin && sent_to_customer {
+            true
+        } else {
+            send_rendered_bubbles_to_chat(
+                state,
+                ChatId(admin_id),
+                &primary_html,
+                secondary_html.as_deref(),
+                &eff_img,
+                ctx.extract_link.as_deref(),
+            )
+            .await
+        };
+        header_ok && mirror_ok
+    } else {
+        false
+    };
+
+    DeliveryReceipt {
+        sent_to_customer,
+        sent_to_admin,
+    }
 }
 
 #[cfg(test)]
@@ -303,5 +508,59 @@ mod tests {
         assert!(msg2.contains("<a href=\"https://t.me/kim12ad\">@kim12ad</a>"));
         assert!(!msg2.contains("other_shop"));
         assert!(msg2.contains("&lt;HSTT&gt;"));
+    }
+
+    #[test]
+    fn test_build_admin_mirror_header_variants() {
+        let ok_hdr = build_admin_mirror_header(
+            "SPAE063C74",
+            "CDK Gemini <Pro>",
+            2,
+            "Nguyen <Van>",
+            Some(987654321),
+            true,
+            false,
+        );
+        assert!(ok_hdr.contains("<code>SPAE063C74</code>"));
+        assert!(ok_hdr.contains("CDK Gemini &lt;Pro&gt;"));
+        assert!(ok_hdr.contains("Nguyen &lt;Van&gt;"));
+        assert!(ok_hdr.contains("TG ID: <code>987654321</code>"));
+        assert!(ok_hdr.contains("x2"));
+        assert!(ok_hdr.contains("Đã gửi Telegram cho khách thành công"));
+        assert!(ok_hdr.contains("Nội dung thực tế khách nhận được ở ngay bên dưới"));
+
+        let fail_hdr = build_admin_mirror_header(
+            "ORD1",
+            "Plan A",
+            1,
+            "Khach A",
+            Some(123),
+            false,
+            false,
+        );
+        assert!(fail_hdr.contains("Chưa gửi được tới khách"));
+
+        let web_hdr = build_admin_mirror_header(
+            "ORD2",
+            "Plan B",
+            1,
+            "Khach Web",
+            None,
+            false,
+            false,
+        );
+        assert!(web_hdr.contains("Khách Web — chưa liên kết Telegram"));
+        assert!(web_hdr.contains("Khách đặt qua Web"));
+
+        let self_hdr = build_admin_mirror_header(
+            "ORD3",
+            "Plan C",
+            1,
+            "Admin",
+            Some(555),
+            true,
+            true,
+        );
+        assert!(self_hdr.contains("trùng với Admin nên tin nhắn thực tế đã hiển thị ngay phía trên"));
     }
 }

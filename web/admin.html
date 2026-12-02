@@ -2383,7 +2383,7 @@
             onCancel={() => setCompleteModal({ open: false, kind: "s1", order: null, saving: false, state: {} })}
             onOk={submitCompleteModal}
             confirmLoading={completeModal.saving}
-            okText="Hoàn tất & Gửi Telegram cho khách"
+            okText="Hoàn tất & Gửi Telegram (Khách + Admin)"
             cancelText="Hủy"
             width={screens.md ? 860 : "95vw"}
             styles={{ body: { maxHeight: "76vh", overflowY: "auto" } }}
@@ -2463,6 +2463,13 @@
                     globalTemplate={settings?.default_delivery_template}
                     globalInfo={settings?.default_delivery_info_note}
                     globalImage={settings?.default_delivery_image_url}
+                  />
+                  <Alert
+                    style={{ marginTop: 10 }}
+                    type="success"
+                    showIcon
+                    message="Gửi đồng thời Khách + Admin"
+                    description="Khi bấm Hoàn tất, bot sẽ gửi đúng nội dung & ảnh xem trước cho khách hàng đồng thời gửi 1 bản sao về Telegram Admin (ADMIN_TELEGRAM_ID) để bạn kiểm tra."
                   />
                 </Col>
               </Row>

@@ -806,53 +806,58 @@ async fn handle_callback(
             .await
         {
             Ok(outcome) => {
-                if let Some(tg_id) = outcome.user_telegram_id {
-                    let (p_tpl, p_info, p_img) = outcome
-                        .plan
-                        .as_ref()
-                        .map(|p| {
-                            (
-                                p.delivery_template.as_str(),
-                                p.delivery_info_note.as_str(),
-                                p.delivery_image_url.as_str(),
-                            )
-                        })
-                        .unwrap_or(("", "", ""));
-                    let support_handle = settings_repo::get_settings(&state.pool)
-                        .await
-                        .map(|s| s.support_handle)
-                        .unwrap_or_else(|_| state.config.support_handle.clone());
-                    let d_ctx = crate::services::delivery_service::DeliveryContext {
-                        order_code: outcome.order.order_code.clone(),
-                        product_name: outcome
-                            .plan_name
-                            .clone()
-                            .unwrap_or_else(|| "Gemini Pro".to_string()),
-                        quantity: 1,
-                        price_vnd: outcome.order.price_paid_vnd,
-                        items: vec![outcome.order.gmail_masked.clone()],
-                        admin_note: outcome.order.admin_note.clone(),
-                        extract_link: outcome.order.external_result.clone(),
-                        support_handle,
-                    };
-                    let _ = crate::services::delivery_service::send_formatted_delivery_to_telegram(
-                        &state,
-                        tg_id,
-                        &d_ctx,
-                        p_tpl,
-                        p_info,
-                        p_img,
-                        None,
-                        None,
-                        None,
-                    )
-                    .await;
-                }
+                let customer_label = outcome
+                    .user_full_name
+                    .as_deref()
+                    .unwrap_or("Khách hàng");
+                let (p_tpl, p_info, p_img) = outcome
+                    .plan
+                    .as_ref()
+                    .map(|p| {
+                        (
+                            p.delivery_template.as_str(),
+                            p.delivery_info_note.as_str(),
+                            p.delivery_image_url.as_str(),
+                        )
+                    })
+                    .unwrap_or(("", "", ""));
+                let support_handle = settings_repo::get_settings(&state.pool)
+                    .await
+                    .map(|s| s.support_handle)
+                    .unwrap_or_else(|_| state.config.support_handle.clone());
+                let d_ctx = crate::services::delivery_service::DeliveryContext {
+                    order_code: outcome.order.order_code.clone(),
+                    product_name: outcome
+                        .plan_name
+                        .clone()
+                        .unwrap_or_else(|| "Gemini Pro".to_string()),
+                    quantity: 1,
+                    price_vnd: outcome.order.price_paid_vnd,
+                    items: vec![outcome.order.gmail_masked.clone()],
+                    admin_note: outcome.order.admin_note.clone(),
+                    extract_link: outcome.order.external_result.clone(),
+                    support_handle,
+                };
+                let receipt = crate::services::delivery_service::send_formatted_delivery_with_admin_copy(
+                    &state,
+                    outcome.user_telegram_id,
+                    customer_label,
+                    &d_ctx,
+                    p_tpl,
+                    p_info,
+                    p_img,
+                    None,
+                    None,
+                    None,
+                )
+                .await;
+                let feedback = crate::services::delivery_service::format_completion_feedback(
+                    &format!("✅ Đã đánh dấu hoàn tất đơn <code>{}</code>", outcome.order.order_code),
+                    receipt,
+                    state.config.admin_telegram_id.is_some(),
+                );
                 admin_bot
-                    .send_message(
-                        chat_id,
-                        format!("✅ Đã đánh dấu hoàn tất đơn <code>{}</code> và báo khách!", outcome.order.order_code),
-                    )
+                    .send_message(chat_id, feedback)
                     .parse_mode(ParseMode::Html)
                     .await?;
             }

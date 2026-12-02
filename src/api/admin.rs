@@ -930,63 +930,72 @@ pub async fn complete_order(
         .complete_order(order_id, payload.admin_note.as_deref(), img_opt)
         .await?;
 
-    if let Some(tg_id) = outcome.user_telegram_id {
-        let support_handle = settings
-            .as_ref()
-            .map(|s| s.support_handle.as_str())
-            .unwrap_or(state.config.support_handle.as_str());
-        let (p_tpl, p_info, p_img) = outcome
-            .plan
-            .as_ref()
-            .map(|p| {
-                (
-                    p.delivery_template.as_str(),
-                    p.delivery_info_note.as_str(),
-                    p.delivery_image_url.as_str(),
-                )
-            })
-            .unwrap_or(("", "", ""));
+    let customer_label = outcome
+        .user_full_name
+        .as_deref()
+        .unwrap_or("Khách hàng");
+    let support_handle = settings
+        .as_ref()
+        .map(|s| s.support_handle.as_str())
+        .unwrap_or(state.config.support_handle.as_str());
+    let (p_tpl, p_info, p_img) = outcome
+        .plan
+        .as_ref()
+        .map(|p| {
+            (
+                p.delivery_template.as_str(),
+                p.delivery_info_note.as_str(),
+                p.delivery_image_url.as_str(),
+            )
+        })
+        .unwrap_or(("", "", ""));
 
-        let items: Vec<String> = payload
-            .delivered_items
-            .as_deref()
-            .map(|raw| {
-                raw.lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|v| !v.is_empty())
-            .unwrap_or_default();
+    let items: Vec<String> = payload
+        .delivered_items
+        .as_deref()
+        .map(|raw| {
+            raw.lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or_default();
 
-        let d_ctx = crate::services::delivery_service::DeliveryContext {
-            order_code: outcome.order.order_code.clone(),
-            product_name: outcome
-                .plan_name
-                .clone()
-                .unwrap_or_else(|| "Gemini Pro".to_string()),
-            quantity: 1,
-            price_vnd: outcome.order.price_paid_vnd,
-            items,
-            admin_note: outcome.order.admin_note.clone(),
-            extract_link: outcome.order.external_result.clone(),
-            support_handle: support_handle.to_string(),
-        };
+    let d_ctx = crate::services::delivery_service::DeliveryContext {
+        order_code: outcome.order.order_code.clone(),
+        product_name: outcome
+            .plan_name
+            .clone()
+            .unwrap_or_else(|| "Gemini Pro".to_string()),
+        quantity: 1,
+        price_vnd: outcome.order.price_paid_vnd,
+        items,
+        admin_note: outcome.order.admin_note.clone(),
+        extract_link: outcome.order.external_result.clone(),
+        support_handle: support_handle.to_string(),
+    };
 
-        let _ = crate::services::delivery_service::send_formatted_delivery_to_telegram(
-            &state,
-            tg_id,
-            &d_ctx,
-            p_tpl,
-            p_info,
-            p_img,
-            payload.delivery_template.as_deref(),
-            payload.delivery_info_note.as_deref(),
-            payload.delivery_image_url.as_deref(),
-        )
-        .await;
-    }
+    let receipt = crate::services::delivery_service::send_formatted_delivery_with_admin_copy(
+        &state,
+        outcome.user_telegram_id,
+        customer_label,
+        &d_ctx,
+        p_tpl,
+        p_info,
+        p_img,
+        payload.delivery_template.as_deref(),
+        payload.delivery_info_note.as_deref(),
+        payload.delivery_image_url.as_deref(),
+    )
+    .await;
+
+    let status_msg = crate::services::delivery_service::format_completion_feedback(
+        "Đã hoàn tất đơn kích hoạt",
+        receipt,
+        state.config.admin_telegram_id.is_some(),
+    );
 
     Ok(ApiResponse::ok(
         OrderStatusRes {
@@ -994,7 +1003,7 @@ pub async fn complete_order(
             order_code: outcome.order.order_code,
             status: outcome.order.status,
         },
-        "Đã hoàn tất đơn kích hoạt và gửi thông báo theo format cho khách hàng",
+        status_msg,
         ctx.request_id,
     ))
 }
@@ -2131,13 +2140,14 @@ pub async fn push_partner_order_api(
     Extension(ctx): Extension<RequestContext>,
     Path(order_id): Path<Uuid>,
 ) -> Result<ApiResponse<PartnerOrder>, AppError> {
-    let (completed, _items) =
+    let (completed, _items, receipt) =
         partner_shop_service::admin_push_partner_order_to_api(&state, order_id).await?;
-    Ok(ApiResponse::ok(
-        completed,
-        "Đã đẩy đơn qua API & gửi thông tin bàn giao cho khách!",
-        ctx.request_id,
-    ))
+    let msg = crate::services::delivery_service::format_completion_feedback(
+        "Đã đẩy đơn qua API",
+        receipt,
+        state.config.admin_telegram_id.is_some(),
+    );
+    Ok(ApiResponse::ok(completed, msg, ctx.request_id))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2155,7 +2165,7 @@ pub async fn complete_partner_order(
     Path(order_id): Path<Uuid>,
     Json(payload): Json<CompletePartnerOrderReq>,
 ) -> Result<ApiResponse<PartnerOrder>, AppError> {
-    let (completed, _items) = partner_shop_service::admin_complete_partner_order_manual(
+    let (completed, _items, receipt) = partner_shop_service::admin_complete_partner_order_manual(
         &state,
         order_id,
         &payload.delivered_text,
@@ -2164,11 +2174,12 @@ pub async fn complete_partner_order(
         payload.delivery_image_url.as_deref(),
     )
     .await?;
-    Ok(ApiResponse::ok(
-        completed,
-        "Đã bàn giao đơn hàng thủ công & gửi thông báo theo format cho khách!",
-        ctx.request_id,
-    ))
+    let msg = crate::services::delivery_service::format_completion_feedback(
+        "Đã bàn giao đơn hàng thủ công",
+        receipt,
+        state.config.admin_telegram_id.is_some(),
+    );
+    Ok(ApiResponse::ok(completed, msg, ctx.request_id))
 }
 
 #[derive(Debug, Deserialize)]

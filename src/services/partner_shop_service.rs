@@ -1435,13 +1435,14 @@ async fn notify_customer_partner_delivery(
     template_override: Option<&str>,
     info_note_override: Option<&str>,
     image_url_override: Option<&str>,
-) {
-    let Ok(Some(user)) = user_repo::find_by_id(&state.pool, user_id).await else {
-        return;
-    };
-    if user.telegram_id <= 0 {
-        return;
-    }
+) -> crate::services::delivery_service::DeliveryReceipt {
+    let user = user_repo::find_by_id(&state.pool, user_id).await.ok().flatten();
+    let customer_tg_id = user.as_ref().and_then(|u| (u.telegram_id > 0).then_some(u.telegram_id));
+    let customer_label = user
+        .as_ref()
+        .map(|u| u.full_name.as_str())
+        .unwrap_or("Khách hàng");
+
     let prod = partner_repo::find_product_by_id(&state.pool, order.partner_product_id)
         .await
         .ok()
@@ -1468,9 +1469,10 @@ async fn notify_customer_partner_delivery(
         support_handle: support_handle.to_string(),
     };
 
-    let _ = crate::services::delivery_service::send_formatted_delivery_to_telegram(
+    crate::services::delivery_service::send_formatted_delivery_with_admin_copy(
         state,
-        user.telegram_id,
+        customer_tg_id,
+        customer_label,
         &ctx,
         prod_tpl,
         prod_info,
@@ -1479,14 +1481,14 @@ async fn notify_customer_partner_delivery(
         info_note_override,
         image_url_override,
     )
-    .await;
+    .await
 }
 
 /// Admin manually pushes a `PENDING` Server 2 / Server 3 order to its OWN provider API.
 pub async fn admin_push_partner_order_to_api(
     state: &SharedState,
     order_id: Uuid,
-) -> Result<(PartnerOrder, Vec<String>), AppError> {
+) -> Result<(PartnerOrder, Vec<String>, crate::services::delivery_service::DeliveryReceipt), AppError> {
     let settings = settings_repo::get_settings(&state.pool).await?;
     let order = partner_repo::mark_order_processing(&state.pool, order_id).await?;
     let prod = partner_repo::find_product_by_id(&state.pool, order.partner_product_id)
@@ -1536,7 +1538,7 @@ pub async fn admin_push_partner_order_to_api(
             )
             .await?;
 
-            notify_customer_partner_delivery(
+            let receipt = notify_customer_partner_delivery(
                 state,
                 completed.user_id,
                 &completed,
@@ -1548,7 +1550,7 @@ pub async fn admin_push_partner_order_to_api(
             )
             .await;
 
-            Ok((completed, items))
+            Ok((completed, items, receipt))
         }
         Err(err) => {
             let err_str = err.to_string();
@@ -1574,7 +1576,7 @@ pub async fn admin_complete_partner_order_manual(
     template_override: Option<&str>,
     info_note_override: Option<&str>,
     image_url_override: Option<&str>,
-) -> Result<(PartnerOrder, Vec<String>), AppError> {
+) -> Result<(PartnerOrder, Vec<String>, crate::services::delivery_service::DeliveryReceipt), AppError> {
     let clean_raw = delivered_text.trim();
     if clean_raw.is_empty() {
         return Err(AppError::Validation(
@@ -1631,7 +1633,7 @@ pub async fn admin_complete_partner_order_manual(
     )
     .await?;
 
-    notify_customer_partner_delivery(
+    let receipt = notify_customer_partner_delivery(
         state,
         completed.user_id,
         &completed,
@@ -1643,7 +1645,7 @@ pub async fn admin_complete_partner_order_manual(
     )
     .await;
 
-    Ok((completed, items))
+    Ok((completed, items, receipt))
 }
 
 /// Admin manually refunds a `PENDING` / `PROCESSING` Server 2 / Server 3 order (100% ACID refund).
