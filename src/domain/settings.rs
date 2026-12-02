@@ -38,6 +38,9 @@ pub struct AppSettings {
     pub source2_sync_interval_secs: i32,
     pub source2_notify_changes: bool,
     pub source2_order_mode: String,
+    pub default_delivery_template: String,
+    pub default_delivery_info_note: String,
+    pub default_delivery_image_url: String,
     pub updated_at: DateTime<Utc>,
 }
 

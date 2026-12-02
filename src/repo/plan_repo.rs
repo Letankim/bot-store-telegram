@@ -86,14 +86,24 @@ pub async fn create_plan(
     description_note: &str,
     api_mode: &str,
     form_mode: &str,
+    form_timing: &str,
     custom_field_label: &str,
+    delivery_template: &str,
+    delivery_info_note: &str,
+    delivery_image_url: &str,
     display_order: i32,
 ) -> Result<GeminiPlan, AppError> {
+    if !matches!(form_timing, "before_buy" | "after_buy") {
+        return Err(AppError::Validation(
+            "Thời điểm nhập form chỉ hỗ trợ: before_buy hoặc after_buy.".to_string(),
+        ));
+    }
     let created = sqlx::query_as::<_, GeminiPlan>(
         "INSERT INTO gemini_plans (
             code, name, duration_months, price_vnd, available_stock, sold_count,
-            description_note, api_mode, form_mode, custom_field_label, is_active, display_order
-         ) VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9, TRUE, $10)
+            description_note, api_mode, form_mode, form_timing, custom_field_label,
+            delivery_template, delivery_info_note, delivery_image_url, is_active, display_order
+         ) VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9, $10, $11, $12, $13, TRUE, $14)
          RETURNING *",
     )
     .bind(code.trim().to_uppercase())
@@ -104,7 +114,11 @@ pub async fn create_plan(
     .bind(description_note.trim())
     .bind(api_mode)
     .bind(form_mode)
+    .bind(form_timing)
     .bind(custom_field_label.trim())
+    .bind(delivery_template.trim())
+    .bind(delivery_info_note.trim())
+    .bind(delivery_image_url.trim())
     .bind(display_order)
     .fetch_one(pool)
     .await
@@ -134,12 +148,23 @@ pub async fn update_plan_full(
     description_note: Option<&str>,
     api_mode: Option<&str>,
     form_mode: Option<&str>,
+    form_timing: Option<&str>,
     custom_field_label: Option<&str>,
+    delivery_template: Option<&str>,
+    delivery_info_note: Option<&str>,
+    delivery_image_url: Option<&str>,
     display_order: Option<i32>,
     is_active: Option<bool>,
     is_maintenance: Option<bool>,
     maintenance_note: Option<&str>,
 ) -> Result<GeminiPlan, AppError> {
+    if let Some(ft) = form_timing {
+        if !matches!(ft, "before_buy" | "after_buy") {
+            return Err(AppError::Validation(
+                "Thời điểm nhập form chỉ hỗ trợ: before_buy hoặc after_buy.".to_string(),
+            ));
+        }
+    }
     let updated = sqlx::query_as::<_, GeminiPlan>(
         "UPDATE gemini_plans
          SET name = COALESCE($1, name),
@@ -150,13 +175,17 @@ pub async fn update_plan_full(
              description_note = COALESCE($6, description_note),
              api_mode = COALESCE($7, api_mode),
              form_mode = COALESCE($8, form_mode),
-             custom_field_label = COALESCE($9, custom_field_label),
-             display_order = COALESCE($10, display_order),
-             is_active = COALESCE($11, is_active),
-             is_maintenance = COALESCE($12, is_maintenance),
-             maintenance_note = COALESCE($13, maintenance_note),
+             form_timing = COALESCE($9, form_timing),
+             custom_field_label = COALESCE($10, custom_field_label),
+             delivery_template = COALESCE($11, delivery_template),
+             delivery_info_note = COALESCE($12, delivery_info_note),
+             delivery_image_url = COALESCE($13, delivery_image_url),
+             display_order = COALESCE($14, display_order),
+             is_active = COALESCE($15, is_active),
+             is_maintenance = COALESCE($16, is_maintenance),
+             maintenance_note = COALESCE($17, maintenance_note),
              updated_at = NOW()
-         WHERE id = $14
+         WHERE id = $18
          RETURNING *",
     )
     .bind(name.map(str::trim))
@@ -167,7 +196,11 @@ pub async fn update_plan_full(
     .bind(description_note.map(str::trim))
     .bind(api_mode)
     .bind(form_mode)
+    .bind(form_timing)
     .bind(custom_field_label.map(str::trim))
+    .bind(delivery_template.map(str::trim))
+    .bind(delivery_info_note.map(str::trim))
+    .bind(delivery_image_url.map(str::trim))
     .bind(display_order)
     .bind(is_active)
     .bind(is_maintenance)

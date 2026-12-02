@@ -422,7 +422,7 @@ pub fn spawn_live_job_tracker(
                     .unwrap_or_else(|| format!("Kích hoạt tự động thành công (Job #{job_id})"));
                 let _ = state
                     .activation_service
-                    .complete_order(order_id, Some(&note))
+                    .complete_order(order_id, Some(&note), None)
                     .await;
 
                 // Notify Admin that order succeeded

@@ -65,34 +65,212 @@ pub async fn handle_message(bot: Bot, msg: Message, state: SharedState) -> Respo
         keyboards::BTN_PRODUCTS | keyboards::BTN_GEMINI_PRO | keyboards::BTN_PARTNER_SHOP => {
             state.awaiting_deposit_amount.write().await.remove(&telegram_id);
             state.awaiting_partner_email.write().await.remove(&telegram_id);
+            state.awaiting_partner_order_input.write().await.remove(&telegram_id);
+            state.awaiting_activation_order_input.write().await.remove(&telegram_id);
             handle_show_plans(&bot, msg.chat.id, &state).await?;
             return Ok(());
         }
         keyboards::BTN_WALLET => {
             state.awaiting_deposit_amount.write().await.remove(&telegram_id);
             state.awaiting_partner_email.write().await.remove(&telegram_id);
+            state.awaiting_partner_order_input.write().await.remove(&telegram_id);
+            state.awaiting_activation_order_input.write().await.remove(&telegram_id);
             handle_payadd(&bot, msg.chat.id, telegram_id, &state).await?;
             return Ok(());
         }
         keyboards::BTN_ORDERS => {
             state.awaiting_deposit_amount.write().await.remove(&telegram_id);
             state.awaiting_partner_email.write().await.remove(&telegram_id);
+            state.awaiting_partner_order_input.write().await.remove(&telegram_id);
+            state.awaiting_activation_order_input.write().await.remove(&telegram_id);
             handle_my_orders(&bot, msg.chat.id, telegram_id, &state).await?;
             return Ok(());
         }
         keyboards::BTN_GUIDE => {
             state.awaiting_deposit_amount.write().await.remove(&telegram_id);
             state.awaiting_partner_email.write().await.remove(&telegram_id);
+            state.awaiting_partner_order_input.write().await.remove(&telegram_id);
+            state.awaiting_activation_order_input.write().await.remove(&telegram_id);
             handle_guide(&bot, msg.chat.id, &state).await?;
             return Ok(());
         }
         keyboards::BTN_REFERRAL => {
             state.awaiting_deposit_amount.write().await.remove(&telegram_id);
             state.awaiting_partner_email.write().await.remove(&telegram_id);
+            state.awaiting_partner_order_input.write().await.remove(&telegram_id);
+            state.awaiting_activation_order_input.write().await.remove(&telegram_id);
             handle_referral_menu(&bot, msg.chat.id, telegram_id, &state).await?;
             return Ok(());
         }
         _ => {}
+    }
+
+    // 1. Check deferred AFTER_BUY form input for Server 2 / Server 3 orders
+    let awaiting_partner_after = state
+        .awaiting_partner_order_input
+        .read()
+        .await
+        .get(&telegram_id)
+        .copied();
+
+    if let Some((order_id, product_id)) = awaiting_partner_after {
+        let Ok(Some(user)) = user_repo::find_by_telegram_id(&state.pool, telegram_id).await else {
+            state.awaiting_partner_order_input.write().await.remove(&telegram_id);
+            bot.send_message(msg.chat.id, "⚠️ Vui lòng bấm /start trước để khởi tạo ví.")
+                .await?;
+            return Ok(());
+        };
+        let form_mode = partner_repo::find_product_by_id(&state.pool, product_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.form_mode)
+            .unwrap_or_else(|| "email_only".to_string());
+        let (cust_email, cust_input) = if form_mode == "email_only" {
+            (Some(text), None)
+        } else {
+            (None, Some(text))
+        };
+        match partner_shop_service::submit_after_buy_partner_input(
+            &state,
+            &user,
+            order_id,
+            cust_email,
+            cust_input,
+        )
+        .await
+        {
+            Ok((updated, _prod, _disp)) => {
+                state.awaiting_partner_order_input.write().await.remove(&telegram_id);
+                let reply = format!(
+                    "📩 <b>ĐÃ GHI NHẬN THÔNG TIN CHO ĐƠN #<code>{}</code>!</b>\n\n\
+                     • Sản phẩm: <b>{}</b> x{}\n\
+                     • Trạng thái: ⏳ <b>Đã chuyển quản trị viên xử lý</b>\n\n\
+                     ✅ Hệ thống sẽ gửi kết quả ngay tại đây khi đơn hoàn tất!",
+                    updated.order_code,
+                    messages::escape_html(&updated.product_name),
+                    updated.quantity,
+                );
+                bot.send_message(msg.chat.id, reply)
+                    .parse_mode(ParseMode::Html)
+                    .reply_markup(keyboards::back_to_home_keyboard())
+                    .await?;
+            }
+            Err(crate::error::AppError::Validation(vmsg)) => {
+                bot.send_message(msg.chat.id, format!("⚠️ {vmsg}\n\nVui lòng gửi lại đúng thông tin:"))
+                    .reply_markup(keyboards::back_to_home_keyboard())
+                    .await?;
+            }
+            Err(err) => {
+                state.awaiting_partner_order_input.write().await.remove(&telegram_id);
+                bot.send_message(msg.chat.id, format!("❌ {err}"))
+                    .reply_markup(keyboards::back_to_home_keyboard())
+                    .await?;
+            }
+        }
+        return Ok(());
+    }
+
+    // 2. Check deferred AFTER_BUY form input for Server 1 orders
+    let awaiting_act_after = state
+        .awaiting_activation_order_input
+        .read()
+        .await
+        .get(&telegram_id)
+        .copied();
+
+    if let Some((order_id, plan_id)) = awaiting_act_after {
+        let Ok(Some(user)) = user_repo::find_by_telegram_id(&state.pool, telegram_id).await else {
+            state.awaiting_activation_order_input.write().await.remove(&telegram_id);
+            bot.send_message(msg.chat.id, "⚠️ Vui lòng bấm /start trước để khởi tạo ví.")
+                .await?;
+            return Ok(());
+        };
+        let plan_mode = plan_repo::find_by_id(&state.pool, plan_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.form_mode)
+            .unwrap_or_else(|| "mail_pass_2fa".to_string());
+
+        let parts: Vec<&str> = text.split('|').map(str::trim).collect();
+        let (email, pass, two_fa, backups, custom_note) = match plan_mode.as_str() {
+            "email_only" => (text, "", "", None, None),
+            "custom_note" => ("", "", "", None, Some(text)),
+            _ => {
+                let e = parts.first().copied().unwrap_or("");
+                let p = parts.get(1).copied().unwrap_or("");
+                let t = parts.get(2).copied().unwrap_or("");
+                let b: Option<Vec<String>> = parts
+                    .get(3)
+                    .copied()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| vec![s.to_string()]);
+                (e, p, t, b, None)
+            }
+        };
+
+        match state
+            .activation_service
+            .submit_after_buy_input_for_user(
+                &user,
+                order_id,
+                email,
+                pass,
+                two_fa,
+                backups.as_deref(),
+                custom_note,
+            )
+            .await
+        {
+            Ok((updated, plan, normalized)) => {
+                state.awaiting_activation_order_input.write().await.remove(&telegram_id);
+                let reply = format!(
+                    "📩 <b>ĐÃ GHI NHẬN THÔNG TIN ĐƠN #<code>{}</code>!</b>\n\n\
+                     • Sản phẩm: <b>{}</b>\n\
+                     • Trạng thái: ⏳ <b>Đã chuyển xử lý ngay</b>\n\n\
+                     ✅ Bot sẽ tự động báo kết quả ngay khi kích hoạt xong!",
+                    updated.order_code,
+                    messages::escape_html(&plan.name),
+                );
+                bot.send_message(msg.chat.id, reply)
+                    .parse_mode(ParseMode::Html)
+                    .reply_markup(keyboards::back_to_home_keyboard())
+                    .await?;
+
+                if let Some(admin_id) = state.config.admin_telegram_id {
+                    let admin_msg = format!(
+                        "📩 <b>[Server 1] KHÁCH ĐÃ GỬI THÔNG TIN SAU KHI MUA!</b>\n\n\
+                         • Mã đơn: <code>{}</code>\n\
+                         • Gói: <b>{}</b>\n\
+                         • Khách: <b>{}</b> (TG ID: <code>{}</code>)\n\
+                         📋 <b>Thông tin chuẩn:</b>\n<code>{}</code>",
+                        updated.order_code,
+                        messages::escape_html(&plan.name),
+                        messages::escape_html(&user.full_name),
+                        user.telegram_id,
+                        messages::escape_html(&normalized.formatted_line),
+                    );
+                    let _ = state
+                        .bot
+                        .send_message(ChatId(admin_id), admin_msg)
+                        .parse_mode(ParseMode::Html)
+                        .await;
+                }
+            }
+            Err(crate::error::AppError::Validation(vmsg)) => {
+                bot.send_message(msg.chat.id, format!("⚠️ {vmsg}\n\nVui lòng gửi lại đúng thông tin:"))
+                    .reply_markup(keyboards::back_to_home_keyboard())
+                    .await?;
+            }
+            Err(err) => {
+                state.awaiting_activation_order_input.write().await.remove(&telegram_id);
+                bot.send_message(msg.chat.id, format!("❌ {err}"))
+                    .reply_markup(keyboards::back_to_home_keyboard())
+                    .await?;
+            }
+        }
+        return Ok(());
     }
 
     // Check if user is entering an Email for an upgrade/add_mail product

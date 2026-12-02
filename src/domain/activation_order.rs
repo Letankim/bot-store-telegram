@@ -18,6 +18,8 @@ pub struct ActivationOrder {
     #[serde(skip_serializing)]
     pub nonce: Vec<u8>,
     pub status: String,
+    pub awaiting_customer_input: bool,
+    pub delivery_image_url: String,
     pub admin_note: Option<String>,
     pub external_job_id: Option<i64>,
     pub external_status: Option<String>,

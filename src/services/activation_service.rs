@@ -28,10 +28,16 @@ pub struct AdminOrderView {
     pub plan_name: String,
     pub plan_api_mode: String,
     pub plan_form_mode: String,
+    pub plan_form_timing: String,
+    pub plan_delivery_template: String,
+    pub plan_delivery_info_note: String,
+    pub plan_delivery_image_url: String,
     pub price_paid_vnd: i64,
     pub gmail_masked: String,
     pub credentials_formatted: String,
     pub status: String,
+    pub awaiting_customer_input: bool,
+    pub delivery_image_url: String,
     pub admin_note: Option<String>,
     pub external_job_id: Option<i64>,
     pub external_status: Option<String>,
@@ -56,6 +62,7 @@ pub struct OrderActionOutcome {
     pub user_telegram_id: Option<i64>,
     pub user_full_name: Option<String>,
     pub plan_name: Option<String>,
+    pub plan: Option<GeminiPlan>,
     pub refunded_balance_vnd: Option<i64>,
 }
 
@@ -131,14 +138,34 @@ impl ActivationService {
             )));
         }
 
-        let normalized = NormalizedCredentials::build_for_form_mode(
-            &current_plan.form_mode,
-            email,
-            password,
-            two_fa_raw,
-            backup_codes,
-            custom_input,
-        )?;
+        let has_any_input = !email.trim().is_empty()
+            || !password.trim().is_empty()
+            || !two_fa_raw.trim().is_empty()
+            || custom_input.map(|s| !s.trim().is_empty()).unwrap_or(false);
+        let defer_input = current_plan.form_mode != "none"
+            && current_plan.form_timing == "after_buy"
+            && !has_any_input;
+
+        let normalized = if defer_input {
+            NormalizedCredentials {
+                email: String::new(),
+                password: String::new(),
+                two_fa_secret: String::new(),
+                two_fa_compact_upper: String::new(),
+                backup_codes: Vec::new(),
+                formatted_line: "Chờ khách gửi thông tin sau khi mua".to_string(),
+                gmail_masked: "Chờ khách gửi".to_string(),
+            }
+        } else {
+            NormalizedCredentials::build_for_form_mode(
+                &current_plan.form_mode,
+                email,
+                password,
+                two_fa_raw,
+                backup_codes,
+                custom_input,
+            )?
+        };
         let (ciphertext, nonce) = self.crypto.encrypt(&normalized.formatted_line)?;
 
         let mut tx = self.pool.begin().await?;
@@ -172,6 +199,7 @@ impl ActivationService {
             &normalized.gmail_masked,
             &ciphertext,
             &nonce,
+            defer_input,
         )
         .await?;
 
@@ -188,6 +216,59 @@ impl ActivationService {
         })
     }
 
+    /// Submit deferred form input AFTER purchase for an `after_buy` Server 1 order.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn submit_after_buy_input_for_user(
+        &self,
+        user: &User,
+        order_id: Uuid,
+        email: &str,
+        password: &str,
+        two_fa_raw: &str,
+        backup_codes: Option<&[String]>,
+        custom_input: Option<&str>,
+    ) -> Result<(ActivationOrder, GeminiPlan, NormalizedCredentials), AppError> {
+        let existing = activation_repo::find_by_id(&self.pool, order_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn hàng.".to_string()))?;
+
+        if existing.user_id != user.id {
+            return Err(AppError::Forbidden(
+                "Bạn không có quyền cập nhật đơn hàng này.".to_string(),
+            ));
+        }
+        if existing.status != "PENDING" || !existing.awaiting_customer_input {
+            return Err(AppError::Conflict(
+                "Đơn hàng này đã nhận thông tin hoặc đã hoàn tất.".to_string(),
+            ));
+        }
+
+        let plan = plan_repo::find_by_id(&self.pool, existing.plan_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy gói dịch vụ.".to_string()))?;
+
+        let normalized = NormalizedCredentials::build_for_form_mode(
+            &plan.form_mode,
+            email,
+            password,
+            two_fa_raw,
+            backup_codes,
+            custom_input,
+        )?;
+        let (ciphertext, nonce) = self.crypto.encrypt(&normalized.formatted_line)?;
+        let updated = activation_repo::update_order_customer_input(
+            &self.pool,
+            order_id,
+            user.id,
+            &normalized.gmail_masked,
+            &ciphertext,
+            &nonce,
+        )
+        .await?;
+
+        Ok((updated, plan, normalized))
+    }
+
     /// Decrypt an existing order's credentials along with its plan `api_mode` & user telegram ID.
     pub async fn load_decrypted_order(
         &self,
@@ -196,6 +277,12 @@ impl ActivationService {
         let order = activation_repo::find_by_id(&self.pool, order_id)
             .await?
             .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn kích hoạt".to_string()))?;
+
+        if order.awaiting_customer_input {
+            return Err(AppError::Conflict(
+                "Đơn hàng đang chờ khách gửi thông tin sau khi mua, chưa thể đẩy API.".to_string(),
+            ));
+        }
 
         let decrypted = self
             .crypto
@@ -212,7 +299,7 @@ impl ActivationService {
         Ok((order, parsed, tg_id, plan_api_mode))
     }
 
-    /// List orders for Admin API with decrypted `email | pass | 2fa` string and plan `api_mode`.
+    /// List orders for Admin API with decrypted credentials and plan `api_mode` + delivery format.
     pub async fn list_orders_for_admin(
         &self,
         status: Option<&str>,
@@ -249,10 +336,24 @@ impl ActivationService {
                 plan_form_mode: plan
                     .map(|p| p.form_mode.clone())
                     .unwrap_or_else(|| "mail_pass_2fa".to_string()),
+                plan_form_timing: plan
+                    .map(|p| p.form_timing.clone())
+                    .unwrap_or_else(|| "before_buy".to_string()),
+                plan_delivery_template: plan
+                    .map(|p| p.delivery_template.clone())
+                    .unwrap_or_default(),
+                plan_delivery_info_note: plan
+                    .map(|p| p.delivery_info_note.clone())
+                    .unwrap_or_default(),
+                plan_delivery_image_url: plan
+                    .map(|p| p.delivery_image_url.clone())
+                    .unwrap_or_default(),
                 price_paid_vnd: order.price_paid_vnd,
                 gmail_masked: order.gmail_masked,
                 credentials_formatted: decrypted,
                 status: order.status,
+                awaiting_customer_input: order.awaiting_customer_input,
+                delivery_image_url: order.delivery_image_url,
                 admin_note: order.admin_note,
                 external_job_id: order.external_job_id,
                 external_status: order.external_status,
@@ -270,6 +371,7 @@ impl ActivationService {
         &self,
         order_id: Uuid,
         admin_note: Option<&str>,
+        delivery_image_url: Option<&str>,
     ) -> Result<OrderActionOutcome, AppError> {
         let mut tx = self.pool.begin().await?;
         let order = activation_repo::lock_by_id(&mut tx, order_id).await?;
@@ -280,18 +382,19 @@ impl ActivationService {
             )));
         }
 
-        let updated = activation_repo::mark_completed(&mut tx, order_id, admin_note).await?;
+        let updated =
+            activation_repo::mark_completed(&mut tx, order_id, admin_note, delivery_image_url)
+                .await?;
         tx.commit().await?;
 
         let user = user_repo::find_by_id(&self.pool, updated.user_id).await?;
-        let plan_name = plan_repo::find_by_id(&self.pool, updated.plan_id)
-            .await?
-            .map(|p| p.name);
+        let plan = plan_repo::find_by_id(&self.pool, updated.plan_id).await?;
         Ok(OrderActionOutcome {
             order: updated,
             user_telegram_id: user.as_ref().map(|u| u.telegram_id),
             user_full_name: user.map(|u| u.full_name),
-            plan_name,
+            plan_name: plan.as_ref().map(|p| p.name.clone()),
+            plan,
             refunded_balance_vnd: None,
         })
     }
@@ -331,14 +434,13 @@ impl ActivationService {
         tx.commit().await?;
 
         let user = user_repo::find_by_id(&self.pool, updated.user_id).await?;
-        let plan_name = plan_repo::find_by_id(&self.pool, updated.plan_id)
-            .await?
-            .map(|p| p.name);
+        let plan = plan_repo::find_by_id(&self.pool, updated.plan_id).await?;
         Ok(OrderActionOutcome {
             order: updated,
             user_telegram_id: user.as_ref().map(|u| u.telegram_id),
             user_full_name: user.map(|u| u.full_name),
-            plan_name,
+            plan_name: plan.as_ref().map(|p| p.name.clone()),
+            plan,
             refunded_balance_vnd: Some(updated_wallet.balance_vnd),
         })
     }

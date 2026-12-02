@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 use crate::{domain::activation_order::ActivationOrder, error::AppError};
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create_order(
     tx: &mut Transaction<'_, Postgres>,
     order_code: &str,
@@ -12,12 +13,13 @@ pub async fn create_order(
     gmail_masked: &str,
     credentials_encrypted: &[u8],
     nonce: &[u8],
+    awaiting_customer_input: bool,
 ) -> Result<ActivationOrder, AppError> {
     let order = sqlx::query_as::<_, ActivationOrder>(
         "INSERT INTO activation_orders (
             order_code, user_id, plan_id, price_paid_vnd, gmail_masked,
-            credentials_encrypted, nonce, status
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING')
+            credentials_encrypted, nonce, status, awaiting_customer_input
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', $8)
          RETURNING *",
     )
     .bind(order_code)
@@ -27,10 +29,45 @@ pub async fn create_order(
     .bind(gmail_masked)
     .bind(credentials_encrypted)
     .bind(nonce)
+    .bind(awaiting_customer_input)
     .fetch_one(&mut **tx)
     .await?;
 
     Ok(order)
+}
+
+pub async fn update_order_customer_input(
+    pool: &PgPool,
+    order_id: Uuid,
+    user_id: Uuid,
+    gmail_masked: &str,
+    credentials_encrypted: &[u8],
+    nonce: &[u8],
+) -> Result<ActivationOrder, AppError> {
+    let updated = sqlx::query_as::<_, ActivationOrder>(
+        "UPDATE activation_orders
+         SET gmail_masked = $1,
+             credentials_encrypted = $2,
+             nonce = $3,
+             awaiting_customer_input = FALSE,
+             updated_at = NOW()
+         WHERE id = $4 AND user_id = $5 AND status = 'PENDING' AND awaiting_customer_input = TRUE
+         RETURNING *",
+    )
+    .bind(gmail_masked)
+    .bind(credentials_encrypted)
+    .bind(nonce)
+    .bind(order_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::Conflict(
+            "Đơn hàng không còn ở trạng thái chờ gửi thông tin.".to_string(),
+        )
+    })?;
+
+    Ok(updated)
 }
 
 pub async fn lock_by_id(
@@ -111,17 +148,21 @@ pub async fn mark_completed(
     tx: &mut Transaction<'_, Postgres>,
     order_id: Uuid,
     admin_note: Option<&str>,
+    delivery_image_url: Option<&str>,
 ) -> Result<ActivationOrder, AppError> {
     let updated = sqlx::query_as::<_, ActivationOrder>(
         "UPDATE activation_orders
          SET status = 'COMPLETED',
              admin_note = $1,
+             delivery_image_url = COALESCE($2, delivery_image_url),
+             awaiting_customer_input = FALSE,
              completed_at = NOW(),
              updated_at = NOW()
-         WHERE id = $2
+         WHERE id = $3
          RETURNING *",
     )
     .bind(admin_note)
+    .bind(delivery_image_url.map(str::trim))
     .bind(order_id)
     .fetch_one(&mut **tx)
     .await?;
@@ -162,7 +203,7 @@ pub async fn find_by_id(
 }
 
 /// Fetch the oldest PENDING order eligible for automatic upstream Pixel API push (FIFO queue).
-/// Excludes manual products and products whose `form_mode != 'mail_pass_2fa'`.
+/// Excludes manual products, orders still waiting for after_buy input, and products whose `form_mode != 'mail_pass_2fa'`.
 pub async fn find_next_queued_pending(
     pool: &PgPool,
 ) -> Result<Option<ActivationOrder>, AppError> {
@@ -170,6 +211,7 @@ pub async fn find_next_queued_pending(
         "SELECT o.* FROM activation_orders o
          JOIN gemini_plans p ON p.id = o.plan_id
          WHERE o.status = 'PENDING'
+           AND o.awaiting_customer_input = FALSE
            AND o.external_job_id IS NULL
            AND (o.external_status IS NULL OR o.external_status = 'queued')
            AND p.form_mode = 'mail_pass_2fa'

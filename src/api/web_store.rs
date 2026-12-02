@@ -518,9 +518,14 @@ pub struct WebOrderView {
     pub order_code: String,
     pub plan_name: String,
     pub plan_api_mode: String,
+    pub form_mode: String,
+    pub form_timing: String,
+    pub custom_field_label: String,
     pub price_paid_vnd: i64,
     pub gmail_masked: String,
     pub status: String,
+    pub awaiting_customer_input: bool,
+    pub delivery_image_url: String,
     pub external_status: Option<String>,
     pub external_step: Option<String>,
     pub external_result: Option<String>,
@@ -550,9 +555,20 @@ pub async fn web_list_orders(
                 plan_api_mode: plan
                     .map(|p| p.api_mode.clone())
                     .unwrap_or_else(|| "autopay".to_string()),
+                form_mode: plan
+                    .map(|p| p.form_mode.clone())
+                    .unwrap_or_else(|| "mail_pass_2fa".to_string()),
+                form_timing: plan
+                    .map(|p| p.form_timing.clone())
+                    .unwrap_or_else(|| "before_buy".to_string()),
+                custom_field_label: plan
+                    .map(|p| p.custom_field_label.clone())
+                    .unwrap_or_default(),
                 price_paid_vnd: o.price_paid_vnd,
                 gmail_masked: o.gmail_masked,
                 status: o.status,
+                awaiting_customer_input: o.awaiting_customer_input,
+                delivery_image_url: o.delivery_image_url,
                 external_status: o.external_status,
                 external_step: o.external_step,
                 external_result: o.external_result,
@@ -590,6 +606,9 @@ pub struct WebCreateOrderRes {
     pub price_paid_vnd: i64,
     pub remaining_balance_vnd: i64,
     pub status: String,
+    pub awaiting_customer_input: bool,
+    pub form_mode: String,
+    pub custom_field_label: String,
 }
 
 /// Submit an activation order from the public Website (same ACID tx + AES-256-GCM encryption).
@@ -619,8 +638,9 @@ pub async fn web_create_order(
         )
         .await?;
 
-    let eligible_auto_push =
-        outcome.plan.form_mode == "mail_pass_2fa" && outcome.plan.api_mode != "manual";
+    let eligible_auto_push = !outcome.order.awaiting_customer_input
+        && outcome.plan.form_mode == "mail_pass_2fa"
+        && outcome.plan.api_mode != "manual";
     let auto_push_enabled = eligible_auto_push
         && settings_repo::get_settings(&state.pool)
             .await
@@ -629,7 +649,9 @@ pub async fn web_create_order(
 
     // Notify Admin via Telegram with exact copy-ready format
     if let Some(admin_id) = state.config.admin_telegram_id {
-        let mode_line = if auto_push_enabled {
+        let mode_line = if outcome.order.awaiting_customer_input {
+            "\n⏳ Trạng thái: Chờ khách gửi thông tin sau khi mua (<code>after_buy</code>)".to_string()
+        } else if auto_push_enabled {
             format!(
                 "\n🚀 Hàng đợi tự động đang BẬT — sẽ tự đẩy sang API ({})",
                 outcome.plan.api_mode
@@ -668,8 +690,81 @@ pub async fn web_create_order(
             price_paid_vnd: outcome.order.price_paid_vnd,
             remaining_balance_vnd: outcome.remaining_balance_vnd,
             status: outcome.order.status,
+            awaiting_customer_input: outcome.order.awaiting_customer_input,
+            form_mode: outcome.plan.form_mode,
+            custom_field_label: outcome.plan.custom_field_label,
         },
-        "Đặt đơn kích hoạt thành công",
+        if outcome.order.awaiting_customer_input {
+            "Đã thanh toán thành công! Vui lòng gửi thông tin yêu cầu cho đơn hàng ngay bây giờ."
+        } else {
+            "Đặt đơn kích hoạt thành công"
+        },
+        ctx.request_id,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WebSubmitOrderInputReq {
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub two_fa_secret: String,
+    pub backup_codes: Option<Vec<String>>,
+    pub custom_input: Option<String>,
+}
+
+/// Submit deferred customer form input AFTER buying a Server 1 order (`after_buy`).
+pub async fn web_submit_order_input(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(WebAuthUser(user)): Extension<WebAuthUser>,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<WebSubmitOrderInputReq>,
+) -> Result<ApiResponse<serde_json::Value>, AppError> {
+    let (updated, plan, normalized) = state
+        .activation_service
+        .submit_after_buy_input_for_user(
+            &user,
+            order_id,
+            &payload.email,
+            &payload.password,
+            &payload.two_fa_secret,
+            payload.backup_codes.as_deref(),
+            payload.custom_input.as_deref(),
+        )
+        .await?;
+
+    if let Some(admin_id) = state.config.admin_telegram_id {
+        let web_email = user.email.as_deref().unwrap_or("Web User");
+        let admin_msg = format!(
+            "📩 <b>[Server 1 - Web] KHÁCH ĐÃ GỬI THÔNG TIN SAU KHI MUA!</b>\n\n\
+             • Mã đơn: <code>{}</code>\n\
+             • Gói: <b>{}</b>\n\
+             • Khách: <b>{}</b> (<code>{}</code>)\n\
+             📋 <b>Thông tin chuẩn:</b>\n<code>{}</code>",
+            updated.order_code,
+            escape_html(&plan.name),
+            escape_html(&user.full_name),
+            escape_html(web_email),
+            escape_html(&normalized.formatted_line),
+        );
+        let _ = state
+            .bot
+            .send_message(ChatId(admin_id), admin_msg)
+            .parse_mode(ParseMode::Html)
+            .await;
+    }
+
+    Ok(ApiResponse::ok(
+        serde_json::json!({
+            "order_id": updated.id,
+            "order_code": updated.order_code,
+            "gmail_masked": updated.gmail_masked,
+            "awaiting_customer_input": updated.awaiting_customer_input
+        }),
+        "Đã ghi nhận thông tin đơn hàng thành công!",
         ctx.request_id,
     ))
 }
@@ -872,6 +967,10 @@ pub struct WebPartnerOrderView {
     pub product_name: String,
     pub quantity: i32,
     pub customer_email: Option<String>,
+    pub form_mode: String,
+    pub custom_field_label: String,
+    pub awaiting_customer_input: bool,
+    pub delivery_image_url: String,
     pub total_sell_price_vnd: i64,
     pub status: String,
     pub items: Vec<String>,
@@ -885,7 +984,7 @@ pub struct WebBuyPartnerRes {
     pub remaining_balance_vnd: i64,
 }
 
-/// Purchase a Server 2 / Server 3 product from Website (auto instant delivery or manual PENDING).
+/// Purchase a Server 2 / Server 3 product from Website (auto instant delivery, after_buy deferred form, or manual PENDING).
 pub async fn web_buy_partner_product(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -902,7 +1001,21 @@ pub async fn web_buy_partner_product(
     )
     .await?;
 
-    let msg = if outcome.is_pending_manual {
+    let prod = partner_repo::find_product_by_id(&state.pool, outcome.order.partner_product_id)
+        .await
+        .ok()
+        .flatten();
+    let form_mode = prod
+        .as_ref()
+        .map(|p| p.form_mode.clone())
+        .unwrap_or_else(|| "none".to_string());
+    let custom_field_label = prod
+        .map(|p| p.custom_field_label)
+        .unwrap_or_default();
+
+    let msg = if outcome.order.awaiting_customer_input {
+        "Đã thanh toán thành công! Vui lòng gửi thông tin yêu cầu cho đơn hàng ngay bây giờ."
+    } else if outcome.is_pending_manual {
         "Đặt đơn thành công! Đơn hàng đã chuyển cho quản trị viên xử lý và sẽ báo lại ngay."
     } else {
         "Mua sản phẩm thành công! Thông tin đã được bàn giao ngay."
@@ -919,6 +1032,10 @@ pub async fn web_buy_partner_product(
                 product_name: outcome.order.product_name,
                 quantity: outcome.order.quantity,
                 customer_email: outcome.order.customer_email,
+                form_mode,
+                custom_field_label,
+                awaiting_customer_input: outcome.order.awaiting_customer_input,
+                delivery_image_url: outcome.order.delivery_image_url,
                 total_sell_price_vnd: outcome.order.total_sell_price_vnd,
                 status: outcome.order.status,
                 items: outcome.items,
@@ -928,6 +1045,41 @@ pub async fn web_buy_partner_product(
             remaining_balance_vnd: outcome.remaining_balance_vnd,
         },
         msg,
+        ctx.request_id,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WebSubmitPartnerInputReq {
+    pub customer_email: Option<String>,
+    pub customer_input: Option<String>,
+}
+
+/// Submit deferred customer form input AFTER buying an `after_buy` Server 2 / Server 3 order.
+pub async fn web_submit_partner_order_input(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(WebAuthUser(user)): Extension<WebAuthUser>,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<WebSubmitPartnerInputReq>,
+) -> Result<ApiResponse<serde_json::Value>, AppError> {
+    let (updated, _prod, _disp) = partner_shop_service::submit_after_buy_partner_input(
+        &state,
+        &user,
+        order_id,
+        payload.customer_email.as_deref(),
+        payload.customer_input.as_deref(),
+    )
+    .await?;
+
+    Ok(ApiResponse::ok(
+        serde_json::json!({
+            "order_id": updated.id,
+            "order_code": updated.order_code,
+            "customer_email": updated.customer_email,
+            "awaiting_customer_input": updated.awaiting_customer_input
+        }),
+        "Đã ghi nhận thông tin đơn hàng thành công!",
         ctx.request_id,
     ))
 }
@@ -943,9 +1095,11 @@ pub async fn web_list_partner_orders(
         .map(|s| s.support_handle)
         .unwrap_or_else(|_| state.config.support_handle.clone());
     let orders = partner_repo::list_orders_by_user(&state.pool, user.id, 30).await?;
+    let prods = partner_repo::list_all_products(&state.pool).await.unwrap_or_default();
     let views: Vec<WebPartnerOrderView> = orders
         .into_iter()
         .map(|o| {
+            let prod = prods.iter().find(|p| p.id == o.partner_product_id);
             let items: Vec<String> = partner_shop_service::decrypt_order_items(&state, &o)
                 .into_iter()
                 .map(|line| crate::bot::messages::sanitize_telegram_handles(&line, &support_handle))
@@ -958,6 +1112,14 @@ pub async fn web_list_partner_orders(
                 product_name: o.product_name,
                 quantity: o.quantity,
                 customer_email: o.customer_email,
+                form_mode: prod
+                    .map(|p| p.form_mode.clone())
+                    .unwrap_or_else(|| "none".to_string()),
+                custom_field_label: prod
+                    .map(|p| p.custom_field_label.clone())
+                    .unwrap_or_default(),
+                awaiting_customer_input: o.awaiting_customer_input,
+                delivery_image_url: o.delivery_image_url,
                 total_sell_price_vnd: o.total_sell_price_vnd,
                 status: o.status,
                 items,

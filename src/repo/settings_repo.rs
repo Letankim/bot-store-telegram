@@ -296,3 +296,35 @@ pub async fn update_server_visibility(
 
     Ok(updated)
 }
+
+/// Update default delivery format template, secondary info guide note, and image URL/asset.
+pub async fn update_delivery_defaults(
+    pool: &PgPool,
+    default_delivery_template: &str,
+    default_delivery_info_note: &str,
+    default_delivery_image_url: &str,
+) -> Result<AppSettings, AppError> {
+    let tpl = default_delivery_template.trim();
+    if tpl.is_empty() {
+        return Err(AppError::Validation(
+            "Mẫu tin nhắn giao hàng mặc định không được để trống.".to_string(),
+        ));
+    }
+
+    let updated = sqlx::query_as::<_, AppSettings>(
+        "UPDATE app_settings
+         SET default_delivery_template = $1,
+             default_delivery_info_note = $2,
+             default_delivery_image_url = $3,
+             updated_at = NOW()
+         WHERE id = 1
+         RETURNING *",
+    )
+    .bind(tpl)
+    .bind(default_delivery_info_note.trim())
+    .bind(default_delivery_image_url.trim())
+    .fetch_one(pool)
+    .await?;
+
+    Ok(updated)
+}

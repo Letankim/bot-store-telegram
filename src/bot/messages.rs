@@ -500,11 +500,18 @@ pub fn gemini_plan_card(plan: &GeminiPlan, guide_url: &str, support_handle: &str
     } else {
         ""
     };
+    let timing_tag = if plan.form_mode == "none" {
+        ""
+    } else if plan.form_timing == "after_buy" {
+        " <i>(Thanh toán trước → Gửi sau khi mua)</i>"
+    } else {
+        " <i>(Nhập trước khi mua)</i>"
+    };
     let form_req_line = match plan.form_mode.as_str() {
-        "email_only" => "📝 Yêu cầu khi mua: <b>Chỉ cần nhập Email</b>\n",
-        "custom_note" => "📝 Yêu cầu khi mua: <b>Điền thông tin theo yêu cầu</b>\n",
-        "none" => "📝 Yêu cầu khi mua: <b>Không cần điền form — thanh toán ngay</b>\n",
-        _ => "📝 Yêu cầu khi mua: <b>Mail | Pass | 2FA</b>\n",
+        "email_only" => format!("📝 Yêu cầu khi mua: <b>Chỉ cần nhập Email</b>{timing_tag}\n"),
+        "custom_note" => format!("📝 Yêu cầu khi mua: <b>Điền thông tin theo yêu cầu</b>{timing_tag}\n"),
+        "none" => "📝 Yêu cầu khi mua: <b>Không cần điền form — thanh toán ngay</b>\n".to_string(),
+        _ => format!("📝 Yêu cầu khi mua: <b>Mail | Pass | 2FA</b>{timing_tag}\n"),
     };
     let guide_line = if plan.form_mode == "mail_pass_2fa" {
         format!(
@@ -685,13 +692,20 @@ pub fn partner_product_card(product: &PartnerProduct, support_handle: &str) -> S
             escape_html(product.custom_field_label.trim())
         )
     };
+    let timing_tag = if product.form_mode == "none" {
+        ""
+    } else if product.form_timing == "after_buy" {
+        " <i>(Thanh toán trước → Gửi sau khi mua)</i>"
+    } else {
+        " <i>(Nhập trước khi mua)</i>"
+    };
     let form_req_line = match product.form_mode.as_str() {
-        "email_only" => format!("📝 Yêu cầu khi mua: <b>Chỉ cần nhập Email</b>{label_note}\n"),
+        "email_only" => format!("📝 Yêu cầu khi mua: <b>Chỉ cần nhập Email</b>{label_note}{timing_tag}\n"),
         "mail_pass_2fa" => format!(
-            "📝 Yêu cầu khi mua: <b>Nhập Email | Mật khẩu | 2FA</b>{label_note}\n"
+            "📝 Yêu cầu khi mua: <b>Nhập Email | Mật khẩu | 2FA</b>{label_note}{timing_tag}\n"
         ),
         "custom_note" => {
-            format!("📝 Yêu cầu khi mua: <b>Điền thông tin theo hướng dẫn</b>{label_note}\n")
+            format!("📝 Yêu cầu khi mua: <b>Điền thông tin theo hướng dẫn</b>{label_note}{timing_tag}\n")
         }
         _ => "📝 Yêu cầu khi mua: <b>Không cần nhập form — mua &amp; nhận ngay</b>\n".to_string(),
     };

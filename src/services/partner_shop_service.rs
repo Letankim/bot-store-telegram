@@ -1027,11 +1027,27 @@ pub async fn purchase_partner_product(
         )));
     }
 
-    let (clean_email, sensitive_plain) = validate_partner_form_input(
-        &pre_prod.form_mode,
-        customer_email.as_deref(),
-        customer_input.as_deref(),
-    )?;
+    let has_any_input = customer_email
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        || customer_input
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+    let defer_input = pre_prod.form_mode != "none"
+        && pre_prod.form_timing == "after_buy"
+        && !has_any_input;
+
+    let (clean_email, sensitive_plain) = if defer_input {
+        (None, None)
+    } else {
+        validate_partner_form_input(
+            &pre_prod.form_mode,
+            customer_email.as_deref(),
+            customer_input.as_deref(),
+        )?
+    };
     let (enc_input, input_nonce) = if let Some(ref plain) = sensitive_plain {
         let (ct, nc) = state.crypto.encrypt(plain)?;
         (Some(ct), Some(nc))
@@ -1044,7 +1060,8 @@ pub async fn purchase_partner_product(
     } else {
         settings.partner_shop_order_mode.as_str()
     };
-    let force_manual = order_mode == "manual"
+    let force_manual = defer_input
+        || order_mode == "manual"
         || matches!(pre_prod.form_mode.as_str(), "mail_pass_2fa" | "custom_note")
         || (pre_prod.form_mode == "email_only" && !is_s2);
 
@@ -1099,6 +1116,7 @@ pub async fn purchase_partner_product(
         &product,
         quantity,
         initial_status,
+        defer_input,
         clean_email.as_deref(),
         enc_input.as_deref(),
         input_nonce.as_deref(),
@@ -1127,7 +1145,9 @@ pub async fn purchase_partner_product(
                     escape_html(user.email.as_deref().unwrap_or("web"))
                 )
             };
-            let form_line = if let Some(ref plain) = sensitive_plain {
+            let form_line = if defer_input {
+                "\n• Trạng thái form: ⏳ <i>Đang chờ khách gửi thông tin sau khi mua</i>".to_string()
+            } else if let Some(ref plain) = sensitive_plain {
                 format!("\n• Thông tin khách gửi: <code>{}</code>", escape_html(plain))
             } else if let Some(e) = order.customer_email.as_deref() {
                 format!("\n• Email khách gửi: <code>{}</code>", escape_html(e))
@@ -1140,7 +1160,7 @@ pub async fn purchase_partner_product(
                  • Sản phẩm: <b>{}</b> x{}\n\
                  • Khách hàng: {}{}\n\
                  • Thu khách: <b>{} đ</b> (Giá gốc: {} đ • Lời: +{} đ)\n\n\
-                 👉 Vào <code>/admin</code> → <b>Đồng bộ &amp; Đối tác</b> để bấm <b>Đẩy API</b> hoặc <b>Giao hàng thủ công</b>.",
+                 👉 Vào <code>/admin</code> → <b>Đơn hàng</b> để bấm <b>Đẩy API</b> hoặc <b>Giao hàng thủ công</b>.",
                 escape_html(&server_tag),
                 order.order_code,
                 escape_html(&order.product_name),
@@ -1182,6 +1202,16 @@ pub async fn purchase_partner_product(
             let items_json =
                 serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
             let (ciphertext, nonce) = state.crypto.encrypt(&items_json)?;
+            let eff_img = crate::services::delivery_service::resolve_effective_str(
+                None,
+                &product.delivery_image_url,
+                &settings.default_delivery_image_url,
+            );
+            let img_opt = if eff_img.is_empty() {
+                None
+            } else {
+                Some(eff_img.as_str())
+            };
 
             let completed = partner_repo::mark_order_completed(
                 &state.pool,
@@ -1191,6 +1221,7 @@ pub async fn purchase_partner_product(
                 &ciphertext,
                 &nonce,
                 upstream_code.as_deref(),
+                img_opt,
             )
             .await?;
 
@@ -1313,12 +1344,97 @@ pub async fn purchase_partner_product(
     }
 }
 
+/// Submit deferred customer input AFTER purchasing an `after_buy` Server 2 / Server 3 product.
+pub async fn submit_after_buy_partner_input(
+    state: &SharedState,
+    user: &User,
+    order_id: Uuid,
+    customer_email: Option<&str>,
+    customer_input: Option<&str>,
+) -> Result<(PartnerOrder, PartnerProduct, Option<String>), AppError> {
+    let existing = partner_repo::find_order_by_id(&state.pool, order_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn hàng.".to_string()))?;
+
+    if existing.user_id != user.id {
+        return Err(AppError::Forbidden(
+            "Bạn không có quyền cập nhật đơn hàng này.".to_string(),
+        ));
+    }
+    if existing.status != "PENDING" || !existing.awaiting_customer_input {
+        return Err(AppError::Conflict(
+            "Đơn hàng này đã nhận thông tin hoặc đã hoàn tất.".to_string(),
+        ));
+    }
+
+    let product = partner_repo::find_product_by_id(&state.pool, existing.partner_product_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Sản phẩm không còn tồn tại.".to_string()))?;
+
+    let (clean_email, sensitive_plain) =
+        validate_partner_form_input(&product.form_mode, customer_email, customer_input)?;
+    let (enc_input, input_nonce) = if let Some(ref plain) = sensitive_plain {
+        let (ct, nc) = state.crypto.encrypt(plain)?;
+        (Some(ct), Some(nc))
+    } else {
+        (None, None)
+    };
+
+    let updated = partner_repo::update_order_customer_input(
+        &state.pool,
+        order_id,
+        user.id,
+        clean_email.as_deref(),
+        enc_input.as_deref(),
+        input_nonce.as_deref(),
+    )
+    .await?;
+
+    let display_input = sensitive_plain.clone().or(clean_email.clone());
+
+    if let Some(admin_id) = state.config.admin_telegram_id {
+        let srv_tag = if product.provider_code == "altivox" {
+            "Server 2"
+        } else {
+            "Server 3"
+        };
+        let input_line = display_input
+            .as_deref()
+            .map(|s| format!("\n📋 <b>Thông tin khách vừa gửi:</b>\n<code>{}</code>", escape_html(s)))
+            .unwrap_or_default();
+        let admin_msg = format!(
+            "📩 <b>[{}] KHÁCH ĐÃ GỬI THÔNG TIN SAU KHI MUA!</b>\n\n\
+             • Mã đơn: <code>{}</code>\n\
+             • Sản phẩm: <b>{}</b> x{}\n\
+             • Khách hàng: <b>{}</b>{}\n\n\
+             👉 Vào <code>/admin</code> để xử lý và bàn giao cho khách!",
+            srv_tag,
+            updated.order_code,
+            escape_html(&updated.product_name),
+            updated.quantity,
+            escape_html(&user.full_name),
+            input_line,
+        );
+        let _ = state
+            .bot
+            .send_message(ChatId(admin_id), admin_msg)
+            .parse_mode(ParseMode::Html)
+            .await;
+    }
+
+    Ok((updated, product, display_input))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn notify_customer_partner_delivery(
     state: &SharedState,
     user_id: Uuid,
     order: &PartnerOrder,
     items: &[String],
     support_handle: &str,
+    template_override: Option<&str>,
+    info_note_override: Option<&str>,
+    image_url_override: Option<&str>,
 ) {
     let Ok(Some(user)) = user_repo::find_by_id(&state.pool, user_id).await else {
         return;
@@ -1326,32 +1442,44 @@ async fn notify_customer_partner_delivery(
     if user.telegram_id <= 0 {
         return;
     }
-    let items_block = items
-        .iter()
-        .enumerate()
-        .map(|(i, item)| format!("{}. <code>{}</code>", i + 1, escape_html(item)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let msg = format!(
-        "🎉 <b>ĐƠN HÀNG CỦA BẠN ĐÃ HOÀN TẤT!</b>\n\n\
-         • Mã đơn: <code>{}</code>\n\
-         • Sản phẩm: <b>{}</b> x{}\n\
-         • Thanh toán: <b>{} đ</b>\n\n\
-         🔑 <b>Thông tin sản phẩm (chạm để copy):</b>\n\
-         {}\n\n\
-         🛟 Hỗ trợ: {}",
-        order.order_code,
-        escape_html(&order.product_name),
-        order.quantity,
-        format_vnd(order.total_sell_price_vnd),
-        items_block,
-        messages::render_support_link_html(support_handle),
-    );
-    let _ = state
-        .bot
-        .send_message(ChatId(user.telegram_id), msg)
-        .parse_mode(ParseMode::Html)
-        .await;
+    let prod = partner_repo::find_product_by_id(&state.pool, order.partner_product_id)
+        .await
+        .ok()
+        .flatten();
+    let (prod_tpl, prod_info, prod_img) = prod
+        .as_ref()
+        .map(|p| {
+            (
+                p.delivery_template.as_str(),
+                p.delivery_info_note.as_str(),
+                p.delivery_image_url.as_str(),
+            )
+        })
+        .unwrap_or(("", "", ""));
+
+    let ctx = crate::services::delivery_service::DeliveryContext {
+        order_code: order.order_code.clone(),
+        product_name: order.product_name.clone(),
+        quantity: order.quantity,
+        price_vnd: order.total_sell_price_vnd,
+        items: items.to_vec(),
+        admin_note: None,
+        extract_link: None,
+        support_handle: support_handle.to_string(),
+    };
+
+    let _ = crate::services::delivery_service::send_formatted_delivery_to_telegram(
+        state,
+        user.telegram_id,
+        &ctx,
+        prod_tpl,
+        prod_info,
+        prod_img,
+        template_override,
+        info_note_override,
+        image_url_override,
+    )
+    .await;
 }
 
 /// Admin manually pushes a `PENDING` Server 2 / Server 3 order to its OWN provider API.
@@ -1361,6 +1489,10 @@ pub async fn admin_push_partner_order_to_api(
 ) -> Result<(PartnerOrder, Vec<String>), AppError> {
     let settings = settings_repo::get_settings(&state.pool).await?;
     let order = partner_repo::mark_order_processing(&state.pool, order_id).await?;
+    let prod = partner_repo::find_product_by_id(&state.pool, order.partner_product_id)
+        .await
+        .ok()
+        .flatten();
 
     match dispatch_to_owning_provider(
         &settings,
@@ -1377,6 +1509,21 @@ pub async fn admin_push_partner_order_to_api(
             let items_json =
                 serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
             let (ct, nonce) = state.crypto.encrypt(&items_json)?;
+            let prod_img = prod
+                .as_ref()
+                .map(|p| p.delivery_image_url.as_str())
+                .unwrap_or("");
+            let eff_img = crate::services::delivery_service::resolve_effective_str(
+                None,
+                prod_img,
+                &settings.default_delivery_image_url,
+            );
+            let img_opt = if eff_img.is_empty() {
+                None
+            } else {
+                Some(eff_img.as_str())
+            };
+
             let completed = partner_repo::mark_order_completed(
                 &state.pool,
                 order.id,
@@ -1385,6 +1532,7 @@ pub async fn admin_push_partner_order_to_api(
                 &ct,
                 &nonce,
                 upstream_code.as_deref(),
+                img_opt,
             )
             .await?;
 
@@ -1394,6 +1542,9 @@ pub async fn admin_push_partner_order_to_api(
                 &completed,
                 &items,
                 &settings.support_handle,
+                None,
+                None,
+                None,
             )
             .await;
 
@@ -1415,11 +1566,14 @@ pub async fn admin_push_partner_order_to_api(
     }
 }
 
-/// Admin manually completes a `PENDING` / `PROCESSING` Server 2 / Server 3 order with custom delivered text.
+/// Admin manually completes a `PENDING` / `PROCESSING` Server 2 / Server 3 order with custom delivered text & optional format overrides.
 pub async fn admin_complete_partner_order_manual(
     state: &SharedState,
     order_id: Uuid,
     delivered_text: &str,
+    template_override: Option<&str>,
+    info_note_override: Option<&str>,
+    image_url_override: Option<&str>,
 ) -> Result<(PartnerOrder, Vec<String>), AppError> {
     let clean_raw = delivered_text.trim();
     if clean_raw.is_empty() {
@@ -1437,6 +1591,25 @@ pub async fn admin_complete_partner_order_manual(
     }
 
     let settings = settings_repo::get_settings(&state.pool).await?;
+    let prod = partner_repo::find_product_by_id(&state.pool, order.partner_product_id)
+        .await
+        .ok()
+        .flatten();
+    let prod_img = prod
+        .as_ref()
+        .map(|p| p.delivery_image_url.as_str())
+        .unwrap_or("");
+    let eff_img = crate::services::delivery_service::resolve_effective_str(
+        image_url_override,
+        prod_img,
+        &settings.default_delivery_image_url,
+    );
+    let img_opt = if eff_img.is_empty() {
+        None
+    } else {
+        Some(eff_img.as_str())
+    };
+
     let items: Vec<String> = clean_raw
         .lines()
         .map(str::trim)
@@ -1454,6 +1627,7 @@ pub async fn admin_complete_partner_order_manual(
         &ct,
         &nonce,
         Some("MANUAL"),
+        img_opt,
     )
     .await?;
 
@@ -1463,6 +1637,9 @@ pub async fn admin_complete_partner_order_manual(
         &completed,
         &items,
         &settings.support_handle,
+        template_override,
+        info_note_override,
+        image_url_override,
     )
     .await;
 
@@ -1916,6 +2093,10 @@ pub async fn ingest_partner_alert_message(
                 &desc,
                 "manual",
                 "none",
+                "before_buy",
+                "",
+                "",
+                "",
                 "",
                 50,
             )
@@ -1932,6 +2113,10 @@ pub async fn ingest_partner_alert_message(
                 Some(parsed.current_stock),
                 None,
                 clean_desc_opt.as_deref(),
+                None,
+                None,
+                None,
+                None,
                 None,
                 None,
                 None,

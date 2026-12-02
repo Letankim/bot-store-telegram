@@ -178,7 +178,7 @@ pub async fn upsert_synced_product(
     Ok(row)
 }
 
-/// Admin updates custom profit markup, visibility, maintenance status, or purchase form config of a synced partner product.
+/// Admin updates custom profit markup, visibility, maintenance status, purchase form & delivery format of a synced partner product.
 #[allow(clippy::too_many_arguments)]
 pub async fn update_product_admin(
     pool: &PgPool,
@@ -190,7 +190,11 @@ pub async fn update_product_admin(
     is_maintenance: Option<bool>,
     maintenance_note: Option<&str>,
     form_mode: Option<&str>,
+    form_timing: Option<&str>,
     custom_field_label: Option<&str>,
+    delivery_template: Option<&str>,
+    delivery_info_note: Option<&str>,
+    delivery_image_url: Option<&str>,
 ) -> Result<PartnerProduct, AppError> {
     if let Some(m) = custom_markup_vnd {
         if m < 0 {
@@ -206,6 +210,13 @@ pub async fn update_product_admin(
             ));
         }
     }
+    if let Some(ft) = form_timing {
+        if !matches!(ft, "before_buy" | "after_buy") {
+            return Err(AppError::Validation(
+                "Thời điểm nhập form chỉ hỗ trợ: before_buy hoặc after_buy.".to_string(),
+            ));
+        }
+    }
 
     let updated = sqlx::query_as::<_, PartnerProduct>(
         "UPDATE partner_products
@@ -218,10 +229,14 @@ pub async fn update_product_admin(
              is_maintenance = COALESCE($5, is_maintenance),
              maintenance_note = COALESCE($6, maintenance_note),
              form_mode = COALESCE($7, form_mode),
-             custom_field_label = COALESCE($8, custom_field_label),
+             form_timing = COALESCE($8, form_timing),
+             custom_field_label = COALESCE($9, custom_field_label),
+             delivery_template = COALESCE($10, delivery_template),
+             delivery_info_note = COALESCE($11, delivery_info_note),
+             delivery_image_url = COALESCE($12, delivery_image_url),
              requires_customer_email = (COALESCE($7, form_mode) = 'email_only'),
              updated_at = NOW()
-         WHERE id = $9
+         WHERE id = $13
          RETURNING *",
     )
     .bind(set_custom_markup)
@@ -231,7 +246,11 @@ pub async fn update_product_admin(
     .bind(is_maintenance)
     .bind(maintenance_note.map(str::trim))
     .bind(form_mode)
+    .bind(form_timing)
     .bind(custom_field_label.map(str::trim))
+    .bind(delivery_template.map(str::trim))
+    .bind(delivery_info_note.map(str::trim))
+    .bind(delivery_image_url.map(str::trim))
     .bind(product_id)
     .fetch_optional(pool)
     .await?
@@ -295,6 +314,7 @@ pub async fn create_order_tx(
     product: &PartnerProduct,
     quantity: i32,
     initial_status: &str,
+    awaiting_customer_input: bool,
     customer_email: Option<&str>,
     customer_input_encrypted: Option<&[u8]>,
     customer_input_nonce: Option<&[u8]>,
@@ -309,8 +329,9 @@ pub async fn create_order_tx(
             external_product_id, external_product_key, customer_email,
             customer_input_encrypted, customer_input_nonce,
             product_name, quantity, unit_partner_price_vnd, unit_sell_price_vnd,
-            total_partner_cost_vnd, total_sell_price_vnd, profit_vnd, status
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+            total_partner_cost_vnd, total_sell_price_vnd, profit_vnd, status,
+            awaiting_customer_input
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          RETURNING *",
     )
     .bind(order_code)
@@ -330,10 +351,45 @@ pub async fn create_order_tx(
     .bind(total_sell_price)
     .bind(profit)
     .bind(initial_status)
+    .bind(awaiting_customer_input)
     .fetch_one(&mut **tx)
     .await?;
 
     Ok(order)
+}
+
+pub async fn update_order_customer_input(
+    pool: &PgPool,
+    order_id: Uuid,
+    user_id: Uuid,
+    customer_email: Option<&str>,
+    customer_input_encrypted: Option<&[u8]>,
+    customer_input_nonce: Option<&[u8]>,
+) -> Result<PartnerOrder, AppError> {
+    let updated = sqlx::query_as::<_, PartnerOrder>(
+        "UPDATE partner_orders
+         SET customer_email = COALESCE($1, customer_email),
+             customer_input_encrypted = COALESCE($2, customer_input_encrypted),
+             customer_input_nonce = COALESCE($3, customer_input_nonce),
+             awaiting_customer_input = FALSE,
+             updated_at = NOW()
+         WHERE id = $4 AND user_id = $5 AND status = 'PENDING' AND awaiting_customer_input = TRUE
+         RETURNING *",
+    )
+    .bind(customer_email.map(str::trim).filter(|s| !s.is_empty()))
+    .bind(customer_input_encrypted)
+    .bind(customer_input_nonce)
+    .bind(order_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::Conflict(
+            "Đơn hàng không còn ở trạng thái chờ gửi thông tin.".to_string(),
+        )
+    })?;
+
+    Ok(updated)
 }
 
 pub async fn find_order_by_id(
@@ -389,6 +445,7 @@ pub async fn mark_order_error_note(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn mark_order_completed(
     pool: &PgPool,
     order_id: Uuid,
@@ -397,6 +454,7 @@ pub async fn mark_order_completed(
     items_encrypted: &[u8],
     nonce: &[u8],
     upstream_order_code: Option<&str>,
+    delivery_image_url: Option<&str>,
 ) -> Result<PartnerOrder, AppError> {
     let mut tx = pool.begin().await?;
     let order = sqlx::query_as::<_, PartnerOrder>(
@@ -405,14 +463,17 @@ pub async fn mark_order_completed(
              items_encrypted = $1,
              nonce = $2,
              upstream_order_code = COALESCE($3, upstream_order_code),
+             delivery_image_url = COALESCE($4, delivery_image_url),
+             awaiting_customer_input = FALSE,
              error_note = NULL,
              updated_at = NOW()
-         WHERE id = $4
+         WHERE id = $5
          RETURNING *",
     )
     .bind(items_encrypted)
     .bind(nonce)
     .bind(upstream_order_code)
+    .bind(delivery_image_url.map(str::trim))
     .bind(order_id)
     .fetch_one(&mut *tx)
     .await?;

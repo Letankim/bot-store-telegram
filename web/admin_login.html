@@ -3,171 +3,198 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Đăng nhập quản trị — Gemini Pro Admin</title>
-  <link href="https://unpkg.com/boxicons@2.1.4/css/boxicons.min.css" rel="stylesheet" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <title>Đăng nhập Quản trị • BotStore Admin</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/antd@5.21.6/dist/reset.css" />
   <style>
-    :root {
-      --bg: #090e1a;
-      --panel: #111827;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --accent: #3b82f6;
-      --danger-soft: rgba(239, 68, 68, 0.15);
-      --border: rgba(148, 163, 184, 0.18);
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
     body {
-      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0;
       min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: linear-gradient(135deg, #f0f5ff 0%, #f5f7fa 50%, #e6f4ff 100%);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 20px;
-      color: var(--text);
-      background: radial-gradient(circle at top, rgba(37, 99, 235, 0.2), transparent 55%), var(--bg);
+      color: rgba(0, 0, 0, 0.88);
     }
-    .login-card {
+    .ant-login-card {
       width: 100%;
-      max-width: 410px;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 30px 26px;
-      box-shadow: 0 22px 55px rgba(0, 0, 0, 0.5);
-    }
-    .login-head {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-      margin-bottom: 22px;
-    }
-    .brand-icon {
-      width: 54px;
-      height: 54px;
+      max-width: 420px;
+      background: #ffffff;
+      border: 1px solid #f0f0f0;
       border-radius: 14px;
-      background: linear-gradient(135deg, #2563eb, #10b981);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 1.75rem;
+      padding: 36px 30px 30px;
+      box-shadow: 0 12px 36px rgba(15, 23, 42, 0.08);
+    }
+    .brand-badge {
+      width: 52px;
+      height: 52px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #1677ff, #0958d9);
       color: #fff;
-      margin-bottom: 13px;
-      box-shadow: 0 8px 20px rgba(37, 99, 235, 0.35);
+      display: grid;
+      place-items: center;
+      margin: 0 auto 16px;
+      font-size: 24px;
+      font-weight: 700;
+      box-shadow: 0 6px 16px rgba(22, 119, 255, 0.28);
     }
-    .login-head h1 { font-size: 1.22rem; font-weight: 800; }
-    .login-head p { font-size: 0.83rem; color: var(--muted); margin-top: 5px; line-height: 1.5; }
-    .login-err {
-      display: none;
-      margin-bottom: 14px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      background: var(--danger-soft);
-      border: 1px solid rgba(239, 68, 68, 0.35);
-      color: #fca5a5;
-      font-size: 0.83rem;
-    }
-    label {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 0.83rem;
+    h1 {
+      margin: 0 0 6px;
+      text-align: center;
+      font-size: 20px;
       font-weight: 600;
-      margin-bottom: 7px;
-      color: #cbd5e1;
+      color: #1f1f1f;
     }
-    label i { color: #60a5fa; }
-    input {
-      width: 100%;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      color: var(--text);
-      padding: 11px 13px;
-      border-radius: 10px;
-      font-size: 0.9rem;
-      font-family: inherit;
-      outline: none;
+    .subtitle {
+      text-align: center;
+      font-size: 13px;
+      color: rgba(0, 0, 0, 0.45);
+      margin-bottom: 24px;
+      line-height: 1.5;
+    }
+    .form-label {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+      margin-bottom: 8px;
+      color: rgba(0, 0, 0, 0.85);
+    }
+    .input-wrap {
+      position: relative;
       margin-bottom: 16px;
     }
-    input:focus { border-color: var(--accent); }
-    button {
+    input {
       width: 100%;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 11px 16px;
-      border-radius: 10px;
-      border: none;
-      background: var(--accent);
-      color: #fff;
-      font-family: inherit;
-      font-size: 0.9rem;
-      font-weight: 700;
-      cursor: pointer;
+      height: 40px;
+      padding: 8px 42px 8px 12px;
+      border-radius: 8px;
+      border: 1px solid #d9d9d9;
+      font-size: 14px;
+      transition: all 0.2s;
+      outline: none;
+      background: #fff;
+      color: rgba(0, 0, 0, 0.88);
     }
-    button:hover { background: #2563eb; }
-    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    input:hover { border-color: #4096ff; }
+    input:focus {
+      border-color: #1677ff;
+      box-shadow: 0 0 0 2px rgba(5, 145, 255, 0.12);
+    }
+    .toggle-btn {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      border: none;
+      background: transparent;
+      color: rgba(0, 0, 0, 0.45);
+      cursor: pointer;
+      padding: 4px 6px;
+      font-size: 13px;
+    }
+    .toggle-btn:hover { color: #1677ff; }
+    .submit-btn {
+      width: 100%;
+      height: 40px;
+      border: none;
+      border-radius: 8px;
+      background: #1677ff;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s;
+      box-shadow: 0 2px 0 rgba(5, 145, 255, 0.1);
+    }
+    .submit-btn:hover { background: #4096ff; }
+    .submit-btn:disabled { background: #bae0ff; cursor: not-allowed; }
+    .err-alert {
+      display: none;
+      margin-top: 14px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: #fff2f0;
+      border: 1px solid #ffccc7;
+      color: #cf1322;
+      font-size: 13px;
+      text-align: center;
+    }
   </style>
 </head>
 <body>
-  <form class="login-card" onsubmit="submitLogin(event)">
-    <div class="login-head">
-      <div class="brand-icon"><i class="bx bxs-shield-alt-2"></i></div>
-      <h1>Đăng nhập quản trị</h1>
-      <p>Nhập khóa <code>ADMIN_API_KEY</code> để xác thực phiên quản trị bảo mật.</p>
+  <div class="ant-login-card">
+    <div class="brand-badge">⚡</div>
+    <h1>BotStore Admin</h1>
+    <div class="subtitle">Hệ thống quản trị đơn hàng, sản phẩm &amp; đồng bộ đa Server</div>
+
+    <label class="form-label" for="apiKeyInput">Khóa quản trị (ADMIN_API_KEY)</label>
+    <div class="input-wrap">
+      <input id="apiKeyInput" type="password" placeholder="Nhập ADMIN_API_KEY để đăng nhập" autocomplete="current-password" />
+      <button type="button" class="toggle-btn" id="toggleEye" onclick="toggleKeyVis()">Hiện</button>
     </div>
 
-    <div id="loginErr" class="login-err"></div>
-
-    <label><i class="bx bx-key"></i> Khóa quản trị (ADMIN_API_KEY)</label>
-    <input id="apiKeyInput" type="password" placeholder="Nhập ADMIN_API_KEY..." autocomplete="current-password" required autofocus />
-
-    <button id="loginBtn" type="submit">
-      <i class="bx bx-lock-open-alt"></i> Đăng nhập hệ thống
-    </button>
-  </form>
+    <button id="loginBtn" class="submit-btn" onclick="doLogin()">Đăng nhập hệ thống</button>
+    <div id="errBox" class="err-alert"></div>
+  </div>
 
   <script>
-    async function submitLogin(ev) {
-      ev.preventDefault();
-      const errBox = document.getElementById("loginErr");
-      const btn = document.getElementById("loginBtn");
+    function toggleKeyVis() {
+      const inp = document.getElementById("apiKeyInput");
+      const btn = document.getElementById("toggleEye");
+      if (inp.type === "password") {
+        inp.type = "text";
+        btn.textContent = "Ẩn";
+      } else {
+        inp.type = "password";
+        btn.textContent = "Hiện";
+      }
+    }
+
+    async function doLogin() {
       const apiKey = document.getElementById("apiKeyInput").value.trim();
-      errBox.style.display = "none";
+      const errEl = document.getElementById("errBox");
+      const btn = document.getElementById("loginBtn");
+      errEl.style.display = "none";
 
       if (!apiKey) {
-        errBox.textContent = "Vui lòng nhập ADMIN_API_KEY.";
-        errBox.style.display = "block";
+        errEl.textContent = "Vui lòng nhập ADMIN_API_KEY.";
+        errEl.style.display = "block";
         return;
       }
 
       btn.disabled = true;
-      btn.innerHTML = '<i class="bx bx-loader-alt bx-spin"></i> Đang xác thực...';
+      btn.textContent = "Đang xác thực...";
 
       try {
         const res = await fetch("/api/v1/admin/login", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ api_key: apiKey })
         });
         const json = await res.json();
         if (json.success) {
-          window.location.reload();
-          return;
+          window.location.href = "/admin";
+        } else {
+          errEl.textContent = json.message || "Sai ADMIN_API_KEY!";
+          errEl.style.display = "block";
+          btn.disabled = false;
+          btn.textContent = "Đăng nhập hệ thống";
         }
-        errBox.textContent = json.message || "ADMIN_API_KEY không chính xác.";
-        errBox.style.display = "block";
       } catch (e) {
-        errBox.textContent = "Không thể kết nối tới máy chủ.";
-        errBox.style.display = "block";
+        errEl.textContent = "Lỗi kết nối máy chủ!";
+        errEl.style.display = "block";
+        btn.disabled = false;
+        btn.textContent = "Đăng nhập hệ thống";
       }
-
-      btn.disabled = false;
-      btn.innerHTML = '<i class="bx bx-lock-open-alt"></i> Đăng nhập hệ thống';
     }
+
+    document.getElementById("apiKeyInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") doLogin();
+    });
   </script>
 </body>
 </html>

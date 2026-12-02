@@ -376,7 +376,7 @@ pub async fn handle_callback(
             return Ok(());
         }
 
-        if product.form_mode != "none" {
+        if product.form_mode != "none" && product.form_timing != "after_buy" {
             state
                 .awaiting_partner_email
                 .write()
@@ -449,7 +449,7 @@ pub async fn handle_callback(
         }
 
         let _ = bot
-            .send_message(chat_id, "⏳ Đang xuất kho giao hàng, vui lòng đợi vài giây...")
+            .send_message(chat_id, "⏳ Đang xử lý đơn hàng, vui lòng đợi vài giây...")
             .await;
 
         let support_handle = settings
@@ -460,7 +460,51 @@ pub async fn handle_callback(
 
         match partner_shop_service::purchase_partner_product(&state, user, product_id, qty, None, None).await {
             Ok(outcome) => {
-                if outcome.is_pending_manual {
+                if outcome.order.awaiting_customer_input {
+                    state
+                        .awaiting_partner_order_input
+                        .write()
+                        .await
+                        .insert(telegram_id, (outcome.order.id, product_id));
+                    let custom_note_line = if product.custom_field_label.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "\n📌 Ghi chú yêu cầu: <i>{}</i>",
+                            messages::escape_html(product.custom_field_label.trim())
+                        )
+                    };
+                    let ask_block = match product.form_mode.as_str() {
+                        "email_only" => "👇 Vui lòng <b>gửi địa chỉ Email</b> cần kích hoạt ngay tại đây (VD: <code>tenban@gmail.com</code>):".to_string(),
+                        "mail_pass_2fa" => "👇 Vui lòng gửi <b>thông tin tài khoản</b> đúng mẫu:\n<code>email@gmail.com | matkhau | ma_2fa_32_ky_tu</code>\n<i>(Nếu chưa bật 2FA gửi: <code>email@gmail.com | matkhau</code>)</i>".to_string(),
+                        _ => {
+                            let lbl = if product.custom_field_label.trim().is_empty() {
+                                "Vui lòng nhập đầy đủ thông tin / ID / Link / Ghi chú".to_string()
+                            } else {
+                                messages::escape_html(product.custom_field_label.trim())
+                            };
+                            format!("👇 <b>{lbl}:</b>")
+                        }
+                    };
+                    let text = format!(
+                        "✅ <b>ĐÃ THANH TOÁN ĐƠN HÀNG #<code>{}</code>!</b>\n\n\
+                         • Sản phẩm: <b>{}</b> x{}\n\
+                         • Đã thanh toán: <b>{} đ</b>\n\
+                         • Số dư còn lại: <b>{} đ</b>{}\n\n\
+                         {}",
+                        outcome.order.order_code,
+                        messages::escape_html(&outcome.order.product_name),
+                        outcome.order.quantity,
+                        format_vnd(outcome.order.total_sell_price_vnd),
+                        format_vnd(outcome.remaining_balance_vnd),
+                        custom_note_line,
+                        ask_block,
+                    );
+                    bot.send_message(chat_id, text)
+                        .parse_mode(ParseMode::Html)
+                        .reply_markup(keyboards::back_to_home_keyboard())
+                        .await?;
+                } else if outcome.is_pending_manual {
                     let text = format!(
                         "⏳ <b>ĐẶT ĐƠN HÀNG THÀNH CÔNG!</b>\n\n\
                          • Mã đơn: <code>{}</code>\n\
@@ -481,35 +525,33 @@ pub async fn handle_callback(
                         .reply_markup(keyboards::back_to_home_keyboard())
                         .await?;
                 } else {
-                    let items_block = outcome
-                        .items
-                        .iter()
-                        .enumerate()
-                        .map(|(i, item)| format!("{}. <code>{}</code>", i + 1, messages::escape_html(item)))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let text = format!(
-                        "🎉 <b>MUA HÀNG THÀNH CÔNG!</b>\n\n\
-                         • Mã đơn: <code>{}</code>\n\
-                         • Sản phẩm: <b>{}</b> x{}\n\
-                         • Đã thanh toán: <b>{} đ</b>\n\
-                         • Số dư còn lại: <b>{} đ</b>\n\n\
-                         🔑 <b>Thông tin sản phẩm (chạm để copy):</b>\n\
-                         {}\n\n\
-                         ✅ Cảm ơn bạn đã ủng hộ!\n\
-                         🛟 Hỗ trợ: {}",
-                        outcome.order.order_code,
-                        messages::escape_html(&outcome.order.product_name),
-                        outcome.order.quantity,
-                        format_vnd(outcome.order.total_sell_price_vnd),
-                        format_vnd(outcome.remaining_balance_vnd),
-                        items_block,
-                        support_link,
-                    );
-                    bot.send_message(chat_id, text)
-                        .parse_mode(ParseMode::Html)
-                        .reply_markup(keyboards::back_to_home_keyboard())
-                        .await?;
+                    let d_ctx = crate::services::delivery_service::DeliveryContext {
+                        order_code: outcome.order.order_code.clone(),
+                        product_name: outcome.order.product_name.clone(),
+                        quantity: outcome.order.quantity,
+                        price_vnd: outcome.order.total_sell_price_vnd,
+                        items: outcome.items.clone(),
+                        admin_note: None,
+                        extract_link: None,
+                        support_handle: support_handle.to_string(),
+                    };
+                    let sent = crate::services::delivery_service::send_formatted_delivery_to_telegram(
+                        &state,
+                        telegram_id,
+                        &d_ctx,
+                        &product.delivery_template,
+                        &product.delivery_info_note,
+                        &product.delivery_image_url,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                    if !sent {
+                        bot.send_message(chat_id, "❌ Không thể gửi tin nhắn bàn giao, vui lòng kiểm tra trong Lịch sử đơn hàng.")
+                            .reply_markup(keyboards::back_to_home_keyboard())
+                            .await?;
+                    }
                 }
             }
             Err(err) => {
@@ -641,16 +683,22 @@ pub async fn handle_callback(
                     &quick_amounts,
                 ))
                 .await?;
-        } else if plan.form_mode == "none" {
+        } else if plan.form_mode == "none" || plan.form_timing == "after_buy" {
+            let timing_note = if plan.form_mode == "none" {
+                "• Sản phẩm này <b>không cần điền form</b>."
+            } else {
+                "• Chế độ: <b>Thanh toán trước</b> — ngay sau khi xác nhận, Bot sẽ yêu cầu bạn gửi thông tin."
+            };
             let text = format!(
                 "✅ <b>Số dư hợp lệ ({} đ)!</b>\n\n\
                  • Sản phẩm: <b>{}</b>\n\
                  • Giá thanh toán: <b>{} đ</b>\n\
-                 • Sản phẩm này <b>không cần điền form</b>.\n\n\
+                 {}\n\n\
                  👇 Bấm nút bên dưới để xác nhận thanh toán ngay:",
                 format_vnd(balance),
                 messages::escape_html(&plan.name),
                 format_vnd(plan.price_vnd),
+                timing_note,
             );
             bot.send_message(chat_id, text)
                 .parse_mode(ParseMode::Html)
@@ -698,35 +746,84 @@ pub async fn handle_callback(
             .await
         {
             Ok(outcome) => {
-                let customer_msg = format!(
-                    "✅ <b>Đặt đơn hàng thành công!</b>\n\n\
-                     • Mã đơn: <code>{}</code>\n\
-                     • Sản phẩm: <b>{}</b>\n\
-                     • Đã thanh toán: <b>{} đ</b>\n\
-                     • Số dư còn lại: <b>{} đ</b>\n\n\
-                     ⏳ Đơn hàng của bạn đã được tiếp nhận và gửi cho quản trị viên xử lý ngay!",
-                    outcome.order.order_code,
-                    messages::escape_html(&outcome.plan.name),
-                    format_vnd(outcome.order.price_paid_vnd),
-                    format_vnd(outcome.remaining_balance_vnd),
-                );
-                bot.send_message(chat_id, customer_msg)
-                    .parse_mode(ParseMode::Html)
-                    .reply_markup(keyboards::back_to_home_keyboard())
-                    .await?;
+                if outcome.order.awaiting_customer_input {
+                    state
+                        .awaiting_activation_order_input
+                        .write()
+                        .await
+                        .insert(telegram_id, (outcome.order.id, plan_id));
+                    let custom_lbl = outcome.plan.custom_field_label.trim();
+                    let note_line = if custom_lbl.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n📌 Ghi chú: <i>{}</i>", messages::escape_html(custom_lbl))
+                    };
+                    let ask = match outcome.plan.form_mode.as_str() {
+                        "email_only" => "👇 Vui lòng <b>gửi địa chỉ Email</b> cần kích hoạt ngay tại đây (VD: <code>tenban@gmail.com</code>):".to_string(),
+                        "mail_pass_2fa" => "👇 Vui lòng gửi <b>1 tin nhắn</b> theo định dạng:\n<code>email@gmail.com | matkhau | ma_2fa_32_ky_tu</code>\n<i>(Có thể thêm | backup1,backup2 nếu có)</i>".to_string(),
+                        _ => {
+                            let l = if custom_lbl.is_empty() {
+                                "Vui lòng nhập đầy đủ thông tin yêu cầu cho đơn hàng".to_string()
+                            } else {
+                                messages::escape_html(custom_lbl)
+                            };
+                            format!("👇 <b>{l}:</b>")
+                        }
+                    };
+                    let customer_msg = format!(
+                        "✅ <b>Đã thanh toán đơn hàng #<code>{}</code>!</b>\n\n\
+                         • Sản phẩm: <b>{}</b>\n\
+                         • Đã thanh toán: <b>{} đ</b>\n\
+                         • Số dư còn lại: <b>{} đ</b>{}\n\n\
+                         {}",
+                        outcome.order.order_code,
+                        messages::escape_html(&outcome.plan.name),
+                        format_vnd(outcome.order.price_paid_vnd),
+                        format_vnd(outcome.remaining_balance_vnd),
+                        note_line,
+                        ask,
+                    );
+                    bot.send_message(chat_id, customer_msg)
+                        .parse_mode(ParseMode::Html)
+                        .reply_markup(keyboards::back_to_home_keyboard())
+                        .await?;
+                } else {
+                    let customer_msg = format!(
+                        "✅ <b>Đặt đơn hàng thành công!</b>\n\n\
+                         • Mã đơn: <code>{}</code>\n\
+                         • Sản phẩm: <b>{}</b>\n\
+                         • Đã thanh toán: <b>{} đ</b>\n\
+                         • Số dư còn lại: <b>{} đ</b>\n\n\
+                         ⏳ Đơn hàng của bạn đã được tiếp nhận và gửi cho quản trị viên xử lý ngay!",
+                        outcome.order.order_code,
+                        messages::escape_html(&outcome.plan.name),
+                        format_vnd(outcome.order.price_paid_vnd),
+                        format_vnd(outcome.remaining_balance_vnd),
+                    );
+                    bot.send_message(chat_id, customer_msg)
+                        .parse_mode(ParseMode::Html)
+                        .reply_markup(keyboards::back_to_home_keyboard())
+                        .await?;
+                }
 
                 if let Some(admin_id) = state.config.admin_telegram_id {
+                    let status_desc = if outcome.order.awaiting_customer_input {
+                        "⏳ Chờ khách gửi thông tin sau khi mua (<code>after_buy</code>)"
+                    } else {
+                        "📥 Trạng thái: <b>PENDING</b> (chờ Admin xử lý thủ công trên /admin)"
+                    };
                     let admin_msg = format!(
-                        "🔔 <b>ĐƠN MUA TRỰC TIẾP MỚI (KHÔNG FORM)!</b>\n\
+                        "🔔 <b>ĐƠN MUA TRỰC TIẾP MỚI!</b>\n\
                          • Mã đơn: <code>{}</code>\n\
                          • Gói: <b>{}</b> ({} đ)\n\
                          • Khách: {} (ID: <code>{}</code>)\n\
-                         📥 Trạng thái: <b>PENDING</b> (chờ Admin xử lý thủ công trên /admin)",
+                         {}",
                         outcome.order.order_code,
                         messages::escape_html(&outcome.plan.name),
                         format_vnd(outcome.order.price_paid_vnd),
                         messages::escape_html(&outcome.user.full_name),
                         outcome.user.telegram_id,
+                        status_desc,
                     );
                     let _ = bot
                         .send_message(ChatId(admin_id), admin_msg)

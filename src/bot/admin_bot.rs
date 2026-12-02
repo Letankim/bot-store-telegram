@@ -411,6 +411,10 @@ async fn handle_pending_input(
                 None,
                 None,
                 None,
+                None,
+                None,
+                None,
+                None,
             )
             .await
             {
@@ -798,24 +802,51 @@ async fn handle_callback(
         };
         match state
             .activation_service
-            .complete_order(order_id, Some("Đã kích hoạt thành công!"))
+            .complete_order(order_id, Some("Đã kích hoạt thành công!"), None)
             .await
         {
             Ok(outcome) => {
                 if let Some(tg_id) = outcome.user_telegram_id {
-                    let msg_cust = format!(
-                        "🎉 <b>Đơn kích hoạt Gemini Pro đã hoàn tất!</b>\n\n\
-                         • Mã đơn: <code>{}</code>\n\
-                         • Gmail: <code>{}</code>\n\n\
-                         ✅ Bạn đã có thể đăng nhập Gemini Pro và sử dụng ngay. Cảm ơn bạn đã ủng hộ!",
-                        outcome.order.order_code,
-                        escape_html(&outcome.order.gmail_masked),
-                    );
-                    let _ = state
-                        .bot
-                        .send_message(ChatId(tg_id), msg_cust)
-                        .parse_mode(ParseMode::Html)
-                        .await;
+                    let (p_tpl, p_info, p_img) = outcome
+                        .plan
+                        .as_ref()
+                        .map(|p| {
+                            (
+                                p.delivery_template.as_str(),
+                                p.delivery_info_note.as_str(),
+                                p.delivery_image_url.as_str(),
+                            )
+                        })
+                        .unwrap_or(("", "", ""));
+                    let support_handle = settings_repo::get_settings(&state.pool)
+                        .await
+                        .map(|s| s.support_handle)
+                        .unwrap_or_else(|_| state.config.support_handle.clone());
+                    let d_ctx = crate::services::delivery_service::DeliveryContext {
+                        order_code: outcome.order.order_code.clone(),
+                        product_name: outcome
+                            .plan_name
+                            .clone()
+                            .unwrap_or_else(|| "Gemini Pro".to_string()),
+                        quantity: 1,
+                        price_vnd: outcome.order.price_paid_vnd,
+                        items: vec![outcome.order.gmail_masked.clone()],
+                        admin_note: outcome.order.admin_note.clone(),
+                        extract_link: outcome.order.external_result.clone(),
+                        support_handle,
+                    };
+                    let _ = crate::services::delivery_service::send_formatted_delivery_to_telegram(
+                        &state,
+                        tg_id,
+                        &d_ctx,
+                        p_tpl,
+                        p_info,
+                        p_img,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
                 }
                 admin_bot
                     .send_message(
@@ -884,6 +915,10 @@ async fn handle_callback(
                 None,
                 None,
                 None,
+                None,
+                None,
+                None,
+                None,
                 Some(new_maint),
                 None,
             )
@@ -940,6 +975,10 @@ async fn handle_callback(
             if let Ok(updated) = plan_repo::update_plan_full(
                 &state.pool,
                 plan_id,
+                None,
+                None,
+                None,
+                None,
                 None,
                 None,
                 None,

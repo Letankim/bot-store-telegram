@@ -27,6 +27,8 @@ pub fn build_router(state: SharedState) -> Router {
         .route("/orders/{order_id}/complete", post(admin::complete_order))
         .route("/orders/{order_id}/refund", post(admin::refund_order))
         .route("/plans/{plan_id}", put(admin::update_plan))
+        .route("/delivery-defaults", put(admin::update_delivery_defaults))
+        .route("/assets", post(admin::upload_media_asset))
         .route("/broadcast", post(admin::broadcast_announcement))
         .route("/wallets/{telegram_id}/credit", post(admin::manual_credit_wallet))
         .route("/users", get(admin::list_users))
@@ -57,7 +59,9 @@ pub fn build_router(state: SharedState) -> Router {
     let web_auth_routes = Router::new()
         .route("/me", get(web_store::web_me))
         .route("/orders", get(web_store::web_list_orders).post(web_store::web_create_order))
+        .route("/orders/{order_id}/submit-input", post(web_store::web_submit_order_input))
         .route("/partner-orders", get(web_store::web_list_partner_orders).post(web_store::web_buy_partner_product))
+        .route("/partner-orders/{order_id}/submit-input", post(web_store::web_submit_partner_order_input))
         .route("/deposits", post(web_store::web_create_deposit))
         .route("/deposits/{order_code}/check", post(web_store::web_check_deposit))
         .route("/deposits/{order_code}/cancel", post(web_store::web_cancel_deposit))
@@ -69,6 +73,7 @@ pub fn build_router(state: SharedState) -> Router {
 
     let api_v1 = Router::new()
         .route("/health", get(health::health_check))
+        .route("/assets/{asset_id}", get(admin::serve_media_asset))
         .route("/webhooks/telegram", post(webhooks::telegram_webhook))
         .route("/webhooks/telegram-admin", post(webhooks::telegram_admin_webhook))
         .route("/webhooks/payos", post(webhooks::payos_webhook))
@@ -91,7 +96,7 @@ pub fn build_router(state: SharedState) -> Router {
         .nest("/api/v1", api_v1)
         .layer(axum_mw::from_fn(middleware::security_headers_middleware))
         .layer(axum_mw::from_fn(middleware::request_context_middleware))
-        .layer(RequestBodyLimitLayer::new(1024 * 1024)) // 1MB max body
+        .layer(RequestBodyLimitLayer::new(4 * 1024 * 1024)) // 4MB max body for image uploads
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
         .with_state(state)

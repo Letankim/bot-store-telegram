@@ -238,6 +238,86 @@ pub fn sha256_hex(input: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Pure-Rust Base64 decoder supporting optional `data:...;base64,` prefix and whitespace.
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, AppError> {
+    let trimmed = input.trim();
+    let payload = if let Some((_, b64)) = trimmed.split_once(";base64,") {
+        b64.trim()
+    } else if let Some((_, b64)) = trimmed.split_once("base64,") {
+        b64.trim()
+    } else {
+        trimmed
+    };
+
+    let clean: Vec<u8> = payload
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+
+    if clean.is_empty() || clean.len() % 4 != 0 {
+        return Err(AppError::Validation(
+            "Dữ liệu ảnh Base64 không hợp lệ (độ dài sai).".to_string(),
+        ));
+    }
+
+    let decode_val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for (idx, chunk) in clean.chunks_exact(4).enumerate() {
+        let is_last = (idx + 1) * 4 == clean.len();
+        let c0 = decode_val(chunk[0])
+            .ok_or_else(|| AppError::Validation("Ký tự Base64 không hợp lệ.".to_string()))?;
+        let c1 = decode_val(chunk[1])
+            .ok_or_else(|| AppError::Validation("Ký tự Base64 không hợp lệ.".to_string()))?;
+
+        out.push((c0 << 2) | (c1 >> 4));
+
+        match (chunk[2], chunk[3]) {
+            (b'=', b'=') => {
+                if !is_last {
+                    return Err(AppError::Validation(
+                        "Padding '=' Base64 không hợp lệ.".to_string(),
+                    ));
+                }
+            }
+            (b'=', _) => {
+                return Err(AppError::Validation(
+                    "Padding '=' Base64 không hợp lệ.".to_string(),
+                ));
+            }
+            (b2, b'=') => {
+                if !is_last {
+                    return Err(AppError::Validation(
+                        "Padding '=' Base64 không hợp lệ.".to_string(),
+                    ));
+                }
+                let c2 = decode_val(b2)
+                    .ok_or_else(|| AppError::Validation("Ký tự Base64 không hợp lệ.".to_string()))?;
+                out.push((c1 << 4) | (c2 >> 2));
+            }
+            (b2, b3) => {
+                let c2 = decode_val(b2)
+                    .ok_or_else(|| AppError::Validation("Ký tự Base64 không hợp lệ.".to_string()))?;
+                let c3 = decode_val(b3)
+                    .ok_or_else(|| AppError::Validation("Ký tự Base64 không hợp lệ.".to_string()))?;
+                out.push((c1 << 4) | (c2 >> 2));
+                out.push((c2 << 6) | c3);
+            }
+        }
+    }
+
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +356,21 @@ mod tests {
 
         assert!(verify_payos_webhook_signature(&data, &sig, checksum_key).unwrap());
         assert!(!verify_payos_webhook_signature(&data, "deadbeef", checksum_key).unwrap());
+    }
+
+    #[test]
+    fn test_decode_base64_roundtrip_and_errors() {
+        assert_eq!(decode_base64("SGVsbG8=").unwrap(), b"Hello");
+        assert_eq!(
+            decode_base64("data:image/png;base64, SGVs\nbG8gV29ybGQh ").unwrap(),
+            b"Hello World!"
+        );
+        assert_eq!(decode_base64("YQ==").unwrap(), b"a");
+        assert_eq!(decode_base64("YWI=").unwrap(), b"ab");
+        assert_eq!(decode_base64("YWJj").unwrap(), b"abc");
+        assert!(decode_base64("").is_err());
+        assert!(decode_base64("abc").is_err());
+        assert!(decode_base64("SGVs=bG8=").is_err());
+        assert!(decode_base64("!!!!").is_err());
     }
 }

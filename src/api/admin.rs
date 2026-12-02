@@ -246,11 +246,15 @@ pub struct CreatePlanReq {
     pub description_note: String,
     pub api_mode: Option<String>,
     pub form_mode: Option<String>,
+    pub form_timing: Option<String>,
     pub custom_field_label: Option<String>,
+    pub delivery_template: Option<String>,
+    pub delivery_info_note: Option<String>,
+    pub delivery_image_url: Option<String>,
     pub display_order: Option<i32>,
 }
 
-/// Create a new product/plan from Admin Dashboard with configurable form requirements.
+/// Create a new product/plan from Admin Dashboard with configurable form & delivery format.
 pub async fn create_plan(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -275,7 +279,14 @@ pub async fn create_plan(
         ));
     }
 
-    let default_api_mode = if form_mode == "mail_pass_2fa" {
+    let form_timing = payload.form_timing.as_deref().unwrap_or("before_buy");
+    if !matches!(form_timing, "before_buy" | "after_buy") {
+        return Err(AppError::Validation(
+            "Thời điểm nhập form chỉ hỗ trợ: before_buy hoặc after_buy.".to_string(),
+        ));
+    }
+
+    let default_api_mode = if form_mode == "mail_pass_2fa" && form_timing == "before_buy" {
         "autopay"
     } else {
         "manual"
@@ -297,16 +308,147 @@ pub async fn create_plan(
         &payload.description_note,
         api_mode,
         form_mode,
+        form_timing,
         payload.custom_field_label.as_deref().unwrap_or(""),
+        payload.delivery_template.as_deref().unwrap_or(""),
+        payload.delivery_info_note.as_deref().unwrap_or(""),
+        payload.delivery_image_url.as_deref().unwrap_or(""),
         payload.display_order.unwrap_or(10),
     )
     .await?;
 
     Ok(ApiResponse::created(
         created,
-        "Tạo gói Gemini Pro mới thành công",
+        "Tạo gói sản phẩm mới thành công",
         ctx.request_id,
     ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateDeliveryDefaultsReq {
+    pub default_delivery_template: String,
+    pub default_delivery_info_note: Option<String>,
+    pub default_delivery_image_url: Option<String>,
+}
+
+/// Update global default delivery format template, secondary Info/Guide bubble, and attachment image.
+pub async fn update_delivery_defaults(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(payload): Json<UpdateDeliveryDefaultsReq>,
+) -> Result<ApiResponse<AppSettings>, AppError> {
+    let updated = crate::repo::settings_repo::update_delivery_defaults(
+        &state.pool,
+        &payload.default_delivery_template,
+        payload.default_delivery_info_note.as_deref().unwrap_or(""),
+        payload.default_delivery_image_url.as_deref().unwrap_or(""),
+    )
+    .await?;
+    Ok(ApiResponse::ok(
+        updated,
+        "Đã lưu Format bàn giao mặc định thành công!",
+        ctx.request_id,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UploadMediaAssetReq {
+    pub file_name: Option<String>,
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UploadMediaAssetRes {
+    pub id: Uuid,
+    pub url: String,
+    pub public_url: String,
+    pub size_bytes: usize,
+}
+
+/// Upload an image asset (PNG/JPEG/WebP/GIF up to 2MB) to PostgreSQL persistent storage.
+pub async fn upload_media_asset(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(payload): Json<UploadMediaAssetReq>,
+) -> Result<ApiResponse<UploadMediaAssetRes>, AppError> {
+    let mime = payload.mime_type.trim().to_ascii_lowercase();
+    if !matches!(
+        mime.as_str(),
+        "image/png" | "image/jpeg" | "image/jpg" | "image/webp" | "image/gif"
+    ) {
+        return Err(AppError::Validation(
+            "Chỉ hỗ trợ định dạng ảnh PNG, JPG, WebP hoặc GIF.".to_string(),
+        ));
+    }
+
+    let bytes = crate::crypto::decode_base64(&payload.data_base64)?;
+    if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+        return Err(AppError::Validation(
+            "Kích thước ảnh phải từ 1 byte đến tối đa 2MB.".to_string(),
+        ));
+    }
+
+    let valid_magic = match mime.as_str() {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" | "image/jpg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    };
+    if !valid_magic {
+        return Err(AppError::Validation(
+            "Nội dung file không khớp với định dạng ảnh đã chọn.".to_string(),
+        ));
+    }
+
+    let canonical_mime = if mime == "image/jpg" {
+        "image/jpeg"
+    } else {
+        mime.as_str()
+    };
+    let clean_name = payload.file_name.as_deref().unwrap_or("delivery.png");
+    let asset_id = crate::repo::asset_repo::create_asset(
+        &state.pool,
+        canonical_mime,
+        clean_name,
+        &bytes,
+    )
+    .await?;
+
+    let rel_url = format!("/api/v1/assets/{asset_id}");
+    let public_url = format!("{}{}", state.config.public_base_url, rel_url);
+
+    Ok(ApiResponse::created(
+        UploadMediaAssetRes {
+            id: asset_id,
+            url: rel_url,
+            public_url,
+            size_bytes: bytes.len(),
+        },
+        "Tải ảnh lên thành công",
+        ctx.request_id,
+    ))
+}
+
+/// Serve a stored image asset from PostgreSQL (`GET /api/v1/assets/{asset_id}`).
+pub async fn serve_media_asset(
+    State(state): State<SharedState>,
+    Path(asset_id): Path<Uuid>,
+) -> Result<Response, AppError> {
+    let asset = crate::repo::asset_repo::find_asset_by_id(&state.pool, asset_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy ảnh.".to_string()))?;
+
+    let mut resp = Response::new(axum::body::Body::from(asset.data));
+    if let Ok(ct) = HeaderValue::from_str(&asset.mime_type) {
+        resp.headers_mut().insert(axum::http::header::CONTENT_TYPE, ct);
+    }
+    resp.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    Ok(resp)
 }
 
 /// Get live system settings configurable from Admin Dashboard.
@@ -739,6 +881,10 @@ pub async fn sync_and_resend_order_link(
 #[derive(Debug, Deserialize)]
 pub struct CompleteOrderReq {
     pub admin_note: Option<String>,
+    pub delivered_items: Option<String>,
+    pub delivery_template: Option<String>,
+    pub delivery_info_note: Option<String>,
+    pub delivery_image_url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -748,40 +894,98 @@ pub struct OrderStatusRes {
     pub status: String,
 }
 
-/// Mark an order COMPLETED and notify the customer via Telegram.
+/// Mark an order COMPLETED and notify the customer via Telegram using formatted 1-2 bubble delivery (+ optional image).
 pub async fn complete_order(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
     Path(order_id): Path<Uuid>,
     Json(payload): Json<CompleteOrderReq>,
 ) -> Result<ApiResponse<OrderStatusRes>, AppError> {
+    let settings = settings_repo::get_settings(&state.pool).await.ok();
+    let existing = activation_repo::find_by_id(&state.pool, order_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn kích hoạt".to_string()))?;
+    let plan_pre = plan_repo::find_by_id(&state.pool, existing.plan_id).await?;
+    let prod_img = plan_pre
+        .as_ref()
+        .map(|p| p.delivery_image_url.as_str())
+        .unwrap_or("");
+    let def_img = settings
+        .as_ref()
+        .map(|s| s.default_delivery_image_url.as_str())
+        .unwrap_or("");
+    let eff_img = crate::services::delivery_service::resolve_effective_str(
+        payload.delivery_image_url.as_deref(),
+        prod_img,
+        def_img,
+    );
+    let img_opt = if eff_img.is_empty() {
+        None
+    } else {
+        Some(eff_img.as_str())
+    };
+
     let outcome = state
         .activation_service
-        .complete_order(order_id, payload.admin_note.as_deref())
+        .complete_order(order_id, payload.admin_note.as_deref(), img_opt)
         .await?;
 
     if let Some(tg_id) = outcome.user_telegram_id {
-        let note_line = outcome
-            .order
-            .admin_note
+        let support_handle = settings
+            .as_ref()
+            .map(|s| s.support_handle.as_str())
+            .unwrap_or(state.config.support_handle.as_str());
+        let (p_tpl, p_info, p_img) = outcome
+            .plan
+            .as_ref()
+            .map(|p| {
+                (
+                    p.delivery_template.as_str(),
+                    p.delivery_info_note.as_str(),
+                    p.delivery_image_url.as_str(),
+                )
+            })
+            .unwrap_or(("", "", ""));
+
+        let items: Vec<String> = payload
+            .delivered_items
             .as_deref()
-            .map(|n| format!("\n📝 Ghi chú: {}", escape_html(n)))
+            .map(|raw| {
+                raw.lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty())
             .unwrap_or_default();
 
-        let msg = format!(
-            "🎉 <b>Đơn hàng của bạn đã hoàn tất!</b>\n\n\
-             • Mã đơn: <code>{}</code>\n\
-             • Thông tin: <code>{}</code>{}\n\n\
-             ✅ Cảm ơn bạn đã tin tưởng và ủng hộ!",
-            outcome.order.order_code,
-            escape_html(&outcome.order.gmail_masked),
-            note_line
-        );
-        let _ = state
-            .bot
-            .send_message(ChatId(tg_id), msg)
-            .parse_mode(ParseMode::Html)
-            .await;
+        let d_ctx = crate::services::delivery_service::DeliveryContext {
+            order_code: outcome.order.order_code.clone(),
+            product_name: outcome
+                .plan_name
+                .clone()
+                .unwrap_or_else(|| "Gemini Pro".to_string()),
+            quantity: 1,
+            price_vnd: outcome.order.price_paid_vnd,
+            items,
+            admin_note: outcome.order.admin_note.clone(),
+            extract_link: outcome.order.external_result.clone(),
+            support_handle: support_handle.to_string(),
+        };
+
+        let _ = crate::services::delivery_service::send_formatted_delivery_to_telegram(
+            &state,
+            tg_id,
+            &d_ctx,
+            p_tpl,
+            p_info,
+            p_img,
+            payload.delivery_template.as_deref(),
+            payload.delivery_info_note.as_deref(),
+            payload.delivery_image_url.as_deref(),
+        )
+        .await;
     }
 
     Ok(ApiResponse::ok(
@@ -790,7 +994,7 @@ pub async fn complete_order(
             order_code: outcome.order.order_code,
             status: outcome.order.status,
         },
-        "Đã hoàn tất đơn kích hoạt và thông báo khách hàng",
+        "Đã hoàn tất đơn kích hoạt và gửi thông báo theo format cho khách hàng",
         ctx.request_id,
     ))
 }
@@ -914,7 +1118,11 @@ pub struct UpdatePlanReq {
     pub description_note: Option<String>,
     pub api_mode: Option<String>,
     pub form_mode: Option<String>,
+    pub form_timing: Option<String>,
     pub custom_field_label: Option<String>,
+    pub delivery_template: Option<String>,
+    pub delivery_info_note: Option<String>,
+    pub delivery_image_url: Option<String>,
     pub display_order: Option<i32>,
     pub is_active: Option<bool>,
     pub is_maintenance: Option<bool>,
@@ -923,8 +1131,7 @@ pub struct UpdatePlanReq {
     pub notify_maintenance: Option<bool>,
 }
 
-/// Update full details of a product/plan (name, price, stock, sold count, description, api_mode, form_mode, status).
-/// Automatically broadcasts restock or maintenance status notifications to all active users when enabled.
+/// Update full details of a product/plan (including form_timing and per-product delivery format).
 pub async fn update_plan(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -946,6 +1153,13 @@ pub async fn update_plan(
             ));
         }
     }
+    if let Some(ft) = payload.form_timing.as_deref() {
+        if !matches!(ft, "before_buy" | "after_buy") {
+            return Err(AppError::Validation(
+                "Thời điểm nhập form chỉ hỗ trợ: before_buy hoặc after_buy.".to_string(),
+            ));
+        }
+    }
 
     let previous = plan_repo::find_by_id(&state.pool, plan_id).await?;
     let previous_stock = previous.as_ref().map(|p| p.available_stock).unwrap_or(0);
@@ -962,7 +1176,11 @@ pub async fn update_plan(
         payload.description_note.as_deref(),
         payload.api_mode.as_deref(),
         payload.form_mode.as_deref(),
+        payload.form_timing.as_deref(),
         payload.custom_field_label.as_deref(),
+        payload.delivery_template.as_deref(),
+        payload.delivery_info_note.as_deref(),
+        payload.delivery_image_url.as_deref(),
         payload.display_order,
         payload.is_active,
         payload.is_maintenance,
@@ -1859,10 +2077,14 @@ pub struct UpdatePartnerProductReq {
     pub is_maintenance: Option<bool>,
     pub maintenance_note: Option<String>,
     pub form_mode: Option<String>,
+    pub form_timing: Option<String>,
     pub custom_field_label: Option<String>,
+    pub delivery_template: Option<String>,
+    pub delivery_info_note: Option<String>,
+    pub delivery_image_url: Option<String>,
 }
 
-/// Update custom profit markup, visibility, maintenance status, or purchase form config of a synced product.
+/// Update custom profit markup, visibility, maintenance status, purchase form, or delivery format of a synced product.
 pub async fn update_partner_shop_product(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1888,7 +2110,11 @@ pub async fn update_partner_shop_product(
         payload.is_maintenance,
         payload.maintenance_note.as_deref(),
         payload.form_mode.as_deref(),
+        payload.form_timing.as_deref(),
         payload.custom_field_label.as_deref(),
+        payload.delivery_template.as_deref(),
+        payload.delivery_info_note.as_deref(),
+        payload.delivery_image_url.as_deref(),
     )
     .await?;
 
@@ -1917,9 +2143,12 @@ pub async fn push_partner_order_api(
 #[derive(Debug, Deserialize)]
 pub struct CompletePartnerOrderReq {
     pub delivered_text: String,
+    pub delivery_template: Option<String>,
+    pub delivery_info_note: Option<String>,
+    pub delivery_image_url: Option<String>,
 }
 
-/// Manually complete & deliver a `PENDING` Server 2 / Server 3 order.
+/// Manually complete & deliver a `PENDING` Server 2 / Server 3 order with custom formatted message(s) + optional image.
 pub async fn complete_partner_order(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1930,11 +2159,14 @@ pub async fn complete_partner_order(
         &state,
         order_id,
         &payload.delivered_text,
+        payload.delivery_template.as_deref(),
+        payload.delivery_info_note.as_deref(),
+        payload.delivery_image_url.as_deref(),
     )
     .await?;
     Ok(ApiResponse::ok(
         completed,
-        "Đã bàn giao đơn hàng thủ công & gửi thông báo cho khách!",
+        "Đã bàn giao đơn hàng thủ công & gửi thông báo theo format cho khách!",
         ctx.request_id,
     ))
 }
@@ -1971,6 +2203,11 @@ pub struct AdminPartnerOrderView {
     #[serde(flatten)]
     pub order: PartnerOrder,
     pub customer_input_decrypted: Option<String>,
+    pub product_form_mode: String,
+    pub product_form_timing: String,
+    pub product_delivery_template: String,
+    pub product_delivery_info_note: String,
+    pub product_delivery_image_url: String,
 }
 
 /// List Partner Shop purchase orders with revenue, partner cost, net profit & decrypted customer form input.
@@ -1984,6 +2221,9 @@ pub async fn list_partner_shop_orders(
     let offset = i64::from((page - 1) * per_page);
     let (orders, total) =
         partner_repo::list_orders_for_admin(&state.pool, i64::from(per_page), offset).await?;
+    let all_prods = partner_repo::list_all_products(&state.pool)
+        .await
+        .unwrap_or_default();
     let total_pages = ((total as f64) / (per_page as f64)).ceil() as u32;
 
     let views: Vec<AdminPartnerOrderView> = orders
@@ -1991,7 +2231,23 @@ pub async fn list_partner_shop_orders(
         .map(|o| {
             let customer_input_decrypted =
                 partner_shop_service::decrypt_order_customer_input(&state, &o);
+            let prod = all_prods.iter().find(|p| p.id == o.partner_product_id);
             AdminPartnerOrderView {
+                product_form_mode: prod
+                    .map(|p| p.form_mode.clone())
+                    .unwrap_or_else(|| "none".to_string()),
+                product_form_timing: prod
+                    .map(|p| p.form_timing.clone())
+                    .unwrap_or_else(|| "before_buy".to_string()),
+                product_delivery_template: prod
+                    .map(|p| p.delivery_template.clone())
+                    .unwrap_or_default(),
+                product_delivery_info_note: prod
+                    .map(|p| p.delivery_info_note.clone())
+                    .unwrap_or_default(),
+                product_delivery_image_url: prod
+                    .map(|p| p.delivery_image_url.clone())
+                    .unwrap_or_default(),
                 order: o,
                 customer_input_decrypted,
             }
