@@ -111,6 +111,19 @@ pub async fn handle_message(bot: Bot, msg: Message, state: SharedState) -> Respo
             return Ok(());
         };
 
+        let form_mode = partner_repo::find_product_by_id(&state.pool, product_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.form_mode)
+            .unwrap_or_else(|| "email_only".to_string());
+
+        let (cust_email, cust_input) = if form_mode == "email_only" {
+            (Some(text.to_string()), None)
+        } else {
+            (None, Some(text.to_string()))
+        };
+
         let _ = bot
             .send_message(msg.chat.id, "⏳ Đang kiểm tra & xử lý đơn hàng, vui lòng đợi giây lát...")
             .await;
@@ -120,7 +133,8 @@ pub async fn handle_message(bot: Bot, msg: Message, state: SharedState) -> Respo
             user,
             product_id,
             qty,
-            Some(text.to_string()),
+            cust_email,
+            cust_input,
         )
         .await
         {
@@ -133,11 +147,22 @@ pub async fn handle_message(bot: Bot, msg: Message, state: SharedState) -> Respo
                 let support_link = messages::render_support_link_html(&support_handle);
 
                 if outcome.is_pending_manual {
+                    let info_line = match form_mode.as_str() {
+                        "mail_pass_2fa" => "• Thông tin tài khoản: <i>Đã mã hóa bảo mật &amp; chuyển Admin xử lý</i>\n".to_string(),
+                        "custom_note" => "• Thông tin yêu cầu: <i>Đã ghi nhận &amp; chuyển Admin xử lý</i>\n".to_string(),
+                        _ => outcome
+                            .order
+                            .customer_email
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|e| format!("• Email nhận: <code>{}</code>\n", messages::escape_html(e)))
+                            .unwrap_or_default(),
+                    };
                     let reply = format!(
                         "⏳ <b>ĐẶT ĐƠN HÀNG THÀNH CÔNG!</b>\n\n\
                          • Mã đơn: <code>{}</code>\n\
                          • Sản phẩm: <b>{}</b> x{}\n\
-                         • Email nhận: <code>{}</code>\n\
+                         {}\
                          • Đã thanh toán: <b>{} đ</b>\n\
                          • Số dư còn lại: <b>{} đ</b>\n\n\
                          📌 Đơn hàng đã được chuyển cho quản trị viên xử lý. Bạn sẽ nhận được thông báo ngay khi hoàn tất!\n\
@@ -145,7 +170,7 @@ pub async fn handle_message(bot: Bot, msg: Message, state: SharedState) -> Respo
                         outcome.order.order_code,
                         messages::escape_html(&outcome.order.product_name),
                         outcome.order.quantity,
-                        messages::escape_html(outcome.order.customer_email.as_deref().unwrap_or("")),
+                        info_line,
                         format_vnd(outcome.order.total_sell_price_vnd),
                         format_vnd(outcome.remaining_balance_vnd),
                         support_link,
@@ -188,8 +213,8 @@ pub async fn handle_message(bot: Bot, msg: Message, state: SharedState) -> Respo
                 }
             }
             Err(crate::error::AppError::Validation(vmsg)) => {
-                // Keep awaiting state so user can re-type a valid email immediately
-                bot.send_message(msg.chat.id, format!("⚠️ {vmsg}\n\nVui lòng gửi lại đúng địa chỉ Email:"))
+                // Keep awaiting state so user can re-type valid input immediately
+                bot.send_message(msg.chat.id, format!("⚠️ {vmsg}\n\nVui lòng gửi lại đúng thông tin:"))
                     .reply_markup(keyboards::back_to_home_keyboard())
                     .await?;
             }

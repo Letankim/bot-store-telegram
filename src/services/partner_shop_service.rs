@@ -846,6 +846,92 @@ fn validate_customer_email_input(raw: &str) -> Result<String, AppError> {
     Ok(lines.join("\n"))
 }
 
+/// Validate & normalize customer form input according to product's `form_mode`:
+/// - `none`: no input required
+/// - `email_only`: valid email(s) -> `(Some(clean_email), None)`
+/// - `mail_pass_2fa`: `email | pass` or `email | pass | 2fa` -> `(Some(primary_email), Some(normalized_plain))`
+/// - `custom_note`: non-empty note/ID/link (<= 1000 chars) -> `(None, Some(clean_note))`
+pub fn validate_partner_form_input(
+    form_mode: &str,
+    customer_email: Option<&str>,
+    customer_input: Option<&str>,
+) -> Result<(Option<String>, Option<String>), AppError> {
+    let pick_non_empty = |a: Option<&str>, b: Option<&str>| -> String {
+        a.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| b.map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or("")
+            .to_string()
+    };
+
+    match form_mode.trim() {
+        "email_only" => {
+            let raw = pick_non_empty(customer_email, customer_input);
+            let clean = validate_customer_email_input(&raw)?;
+            Ok((Some(clean), None))
+        }
+        "mail_pass_2fa" => {
+            let raw = pick_non_empty(customer_input, customer_email);
+            if raw.is_empty() {
+                return Err(AppError::Validation(
+                    "Sản phẩm này yêu cầu nhập tài khoản theo mẫu: email@gmail.com | mật_khẩu | mã_2FA (hoặc email | mật_khẩu nếu chưa bật 2FA).".to_string(),
+                ));
+            }
+            if raw.chars().count() > 1000 {
+                return Err(AppError::Validation(
+                    "Thông tin tài khoản nhập quá dài (tối đa 1000 ký tự).".to_string(),
+                ));
+            }
+            let mut normalized_lines = Vec::new();
+            let mut emails = Vec::new();
+            for line in raw.lines().map(str::trim).filter(|s| !s.is_empty()) {
+                let parts: Vec<&str> = line
+                    .split('|')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if parts.len() < 2 {
+                    return Err(AppError::Validation(
+                        "Định dạng chưa đúng. Vui lòng gửi theo mẫu: email@gmail.com | mật_khẩu | mã_2FA (hoặc email | mật_khẩu nếu chưa bật 2FA).".to_string(),
+                    ));
+                }
+                let mail = parts[0];
+                if mail.contains(char::is_whitespace) || !mail.contains('@') || !mail.contains('.') {
+                    return Err(AppError::Validation(format!(
+                        "Email '{mail}' không hợp lệ. Phần đầu tiên trước dấu '|' phải là địa chỉ Email."
+                    )));
+                }
+                emails.push(mail.to_string());
+                normalized_lines.push(parts.join(" | "));
+            }
+            let summary_email = {
+                let joined = emails.join(", ");
+                if joined.chars().count() > 240 {
+                    emails.into_iter().next().unwrap_or_default()
+                } else {
+                    joined
+                }
+            };
+            Ok((Some(summary_email), Some(normalized_lines.join("\n"))))
+        }
+        "custom_note" => {
+            let raw = pick_non_empty(customer_input, customer_email);
+            if raw.is_empty() {
+                return Err(AppError::Validation(
+                    "Vui lòng nhập đầy đủ thông tin theo yêu cầu của sản phẩm.".to_string(),
+                ));
+            }
+            if raw.chars().count() > 1000 {
+                return Err(AppError::Validation(
+                    "Thông tin nhập tối đa 1000 ký tự.".to_string(),
+                ));
+            }
+            Ok((None, Some(raw)))
+        }
+        _ => Ok((None, None)),
+    }
+}
+
 /// Dispatch purchase strictly to the owning provider's API (`altivox` -> Server 2, `partner_v1` -> Server 3)
 /// and sanitize ALL delivered lines so no external `@username` or `t.me/...` leaks to customers.
 async fn dispatch_to_owning_provider(
@@ -897,9 +983,10 @@ async fn dispatch_to_owning_provider(
 }
 
 /// Execute a Server 2 / Server 3 purchase:
-/// - Validates server visibility & required email (`add_mail` / `requires_customer_email`).
-/// - ACID TX: reserve stock + debit customer wallet + create `partner_orders` (`PENDING` if manual, `PROCESSING` if auto).
-/// - If `manual`: keeps `PENDING` and notifies Admin for manual handling (or 1-click API push in `/admin`).
+/// - Validates server visibility & required form input (`none` | `email_only` | `mail_pass_2fa` | `custom_note`).
+/// - Encrypts sensitive `customer_input` (`mail_pass_2fa` / `custom_note`) using AES-256-GCM.
+/// - ACID TX: reserve stock + debit customer wallet + create `partner_orders` (`PENDING` if manual or requires admin form handling, `PROCESSING` if auto).
+/// - If `manual` / form-based: keeps `PENDING` and notifies Admin with customer info for manual handling (or 1-click API push in `/admin`).
 /// - If `auto`: dispatches strictly to the product's own API (`provider_code`), sanitizes delivered text (`@kim12ad`),
 ///   or executes ACID 100% refund on upstream failure.
 pub async fn purchase_partner_product(
@@ -908,6 +995,7 @@ pub async fn purchase_partner_product(
     product_id: Uuid,
     quantity: i32,
     customer_email: Option<String>,
+    customer_input: Option<String>,
 ) -> Result<PartnerPurchaseOutcome, AppError> {
     if user.is_banned {
         return Err(AppError::Forbidden(
@@ -939,15 +1027,16 @@ pub async fn purchase_partner_product(
         )));
     }
 
-    let clean_email = if pre_prod.requires_customer_email || pre_prod.delivery_mode == "add_mail" {
-        let raw = customer_email.as_deref().unwrap_or("");
-        Some(validate_customer_email_input(raw)?)
+    let (clean_email, sensitive_plain) = validate_partner_form_input(
+        &pre_prod.form_mode,
+        customer_email.as_deref(),
+        customer_input.as_deref(),
+    )?;
+    let (enc_input, input_nonce) = if let Some(ref plain) = sensitive_plain {
+        let (ct, nc) = state.crypto.encrypt(plain)?;
+        (Some(ct), Some(nc))
     } else {
-        customer_email
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
+        (None, None)
     };
 
     let order_mode = if is_s2 {
@@ -955,8 +1044,11 @@ pub async fn purchase_partner_product(
     } else {
         settings.partner_shop_order_mode.as_str()
     };
+    let force_manual = order_mode == "manual"
+        || matches!(pre_prod.form_mode.as_str(), "mail_pass_2fa" | "custom_note")
+        || (pre_prod.form_mode == "email_only" && !is_s2);
 
-    if order_mode == "auto" {
+    if !force_manual {
         let key_missing = if is_s2 {
             settings.source2_api_key.trim().is_empty()
         } else {
@@ -970,7 +1062,7 @@ pub async fn purchase_partner_product(
     }
 
     // Phase 1: ACID wallet debit + stock reservation
-    let initial_status = if order_mode == "manual" {
+    let initial_status = if force_manual {
         "PENDING"
     } else {
         "PROCESSING"
@@ -1008,6 +1100,8 @@ pub async fn purchase_partner_product(
         quantity,
         initial_status,
         clean_email.as_deref(),
+        enc_input.as_deref(),
+        input_nonce.as_deref(),
     )
     .await?;
     tx.commit().await?;
@@ -1018,7 +1112,7 @@ pub async fn purchase_partner_product(
         settings.server3_label.clone()
     };
 
-    if order_mode == "manual" {
+    if force_manual {
         if let Some(admin_id) = state.config.admin_telegram_id {
             let cust_ident = if user.telegram_id > 0 {
                 format!(
@@ -1033,11 +1127,13 @@ pub async fn purchase_partner_product(
                     escape_html(user.email.as_deref().unwrap_or("web"))
                 )
             };
-            let email_line = order
-                .customer_email
-                .as_deref()
-                .map(|e| format!("\n• Email khách nhận: <code>{}</code>", escape_html(e)))
-                .unwrap_or_default();
+            let form_line = if let Some(ref plain) = sensitive_plain {
+                format!("\n• Thông tin khách gửi: <code>{}</code>", escape_html(plain))
+            } else if let Some(e) = order.customer_email.as_deref() {
+                format!("\n• Email khách gửi: <code>{}</code>", escape_html(e))
+            } else {
+                String::new()
+            };
             let admin_msg = format!(
                 "📥 <b>[{}] ĐƠN HÀNG MỚI CHỜ ADMIN XỬ LÝ!</b>\n\n\
                  • Mã đơn: <code>{}</code>\n\
@@ -1050,7 +1146,7 @@ pub async fn purchase_partner_product(
                 escape_html(&order.product_name),
                 order.quantity,
                 cust_ident,
-                email_line,
+                form_line,
                 format_vnd(order.total_sell_price_vnd),
                 format_vnd(order.total_partner_cost_vnd),
                 format_vnd(order.profit_vnd),
@@ -1115,11 +1211,18 @@ pub async fn purchase_partner_product(
                         escape_html(user.email.as_deref().unwrap_or("web"))
                     )
                 };
+                let form_line = if let Some(ref plain) = sensitive_plain {
+                    format!("\n• Thông tin khách gửi: <code>{}</code>", escape_html(plain))
+                } else if let Some(e) = completed.customer_email.as_deref() {
+                    format!("\n• Email khách gửi: <code>{}</code>", escape_html(e))
+                } else {
+                    String::new()
+                };
                 let admin_msg = format!(
                     "🛍️ <b>[{}] ĐƠN HÀNG THÀNH CÔNG!</b>\n\n\
                      • Mã đơn: <code>{}</code>\n\
                      • Sản phẩm: <b>{}</b> x{}\n\
-                     • Khách hàng: {}\n\
+                     • Khách hàng: {}{}\n\
                      • Thu khách: <b>{} đ</b>\n\
                      • Giá gốc: <b>{} đ</b>\n\
                      • Lợi nhuận ròng: <b>+{} đ</b>{}",
@@ -1128,6 +1231,7 @@ pub async fn purchase_partner_product(
                     escape_html(&completed.product_name),
                     completed.quantity,
                     cust_ident,
+                    form_line,
                     format_vnd(completed.total_sell_price_vnd),
                     format_vnd(completed.total_partner_cost_vnd),
                     format_vnd(completed.profit_vnd),
@@ -1439,6 +1543,28 @@ pub async fn admin_refund_partner_order(
     }
 
     Ok(refunded)
+}
+
+/// Decrypt customer-submitted sensitive form input (`mail_pass_2fa` / `custom_note`) for Admin,
+/// falling back to plaintext `customer_email` when applicable.
+pub fn decrypt_order_customer_input(state: &SharedState, order: &PartnerOrder) -> Option<String> {
+    if let (Some(ct), Some(nonce)) = (
+        order.customer_input_encrypted.as_ref(),
+        order.customer_input_nonce.as_ref(),
+    ) {
+        if let Ok(plain) = state.crypto.decrypt(ct, nonce) {
+            let trimmed = plain.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    order
+        .customer_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
 }
 
 /// Decrypt delivered items for a completed PartnerOrder.
@@ -1945,5 +2071,54 @@ mod tests {
         assert_eq!(p3.partner_price_vnd, 80_000);
         assert_eq!(p3.current_stock, 16);
         assert!(p3.description.as_deref().unwrap().contains("Fullmodel Antigravity veo3"));
+    }
+
+    #[test]
+    fn test_validate_partner_form_input_all_modes() {
+        // none
+        let res_none = validate_partner_form_input("none", Some("ignored@gmail.com"), None).unwrap();
+        assert_eq!(res_none, (None, None));
+
+        // email_only
+        let res_email = validate_partner_form_input("email_only", Some("  user1@gmail.com "), None).unwrap();
+        assert_eq!(res_email.0.as_deref(), Some("user1@gmail.com"));
+        assert!(res_email.1.is_none());
+        assert!(validate_partner_form_input("email_only", Some("invalid-email"), None).is_err());
+
+        // mail_pass_2fa (with 2FA and without 2FA)
+        let res_full = validate_partner_form_input(
+            "mail_pass_2fa",
+            None,
+            Some(" customer1@gmail.com | Secret@123 | ABCD EFGH 1234 "),
+        )
+        .unwrap();
+        assert_eq!(res_full.0.as_deref(), Some("customer1@gmail.com"));
+        assert_eq!(
+            res_full.1.as_deref(),
+            Some("customer1@gmail.com | Secret@123 | ABCD EFGH 1234")
+        );
+
+        let res_two = validate_partner_form_input(
+            "mail_pass_2fa",
+            None,
+            Some("customer2@gmail.com|Pass456"),
+        )
+        .unwrap();
+        assert_eq!(res_two.0.as_deref(), Some("customer2@gmail.com"));
+        assert_eq!(res_two.1.as_deref(), Some("customer2@gmail.com | Pass456"));
+
+        assert!(validate_partner_form_input("mail_pass_2fa", None, Some("onlymail@gmail.com")).is_err());
+        assert!(validate_partner_form_input("mail_pass_2fa", None, Some("not-an-email | pass123")).is_err());
+
+        // custom_note
+        let res_note = validate_partner_form_input(
+            "custom_note",
+            None,
+            Some("  Link Canva: canva.com/team123 "),
+        )
+        .unwrap();
+        assert!(res_note.0.is_none());
+        assert_eq!(res_note.1.as_deref(), Some("Link Canva: canva.com/team123"));
+        assert!(validate_partner_form_input("custom_note", None, Some("   ")).is_err());
     }
 }

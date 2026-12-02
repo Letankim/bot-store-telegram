@@ -1587,6 +1587,20 @@
           <label>Lời riêng sản phẩm này (VND — để trống = dùng mức lời mặc định)</label>
           <input id="eppCustomMarkup" type="number" min="0" step="1000" placeholder="Để trống = dùng mặc định hệ thống" />
         </div>
+        <div class="form-group" style="grid-column: 1 / -1;">
+          <label>Yêu cầu form khi khách mua</label>
+          <select id="eppFormMode" style="width:100%;">
+            <option value="none">Không cần nhập form (bấm mua &amp; thanh toán ngay)</option>
+            <option value="email_only">Chỉ cần nhập Email (mời Family / nâng cấp chính chủ)</option>
+            <option value="mail_pass_2fa">Form tài khoản: Email | Mật khẩu | 2FA (Admin xử lý)</option>
+            <option value="custom_note">Ô thông tin tùy chỉnh (ID / Link / Ghi chú — Admin xử lý)</option>
+          </select>
+          <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;">Khi chọn <strong>Mail | Pass | 2FA</strong> hoặc <strong>Ô thông tin tùy chỉnh</strong>, đơn hàng tự giữ trạng thái <code>PENDING</code> để Admin xem thông tin khách gửi (đã mã hóa bảo mật) rồi bấm Đẩy API hoặc Giao thủ công.</div>
+        </div>
+        <div class="form-group" style="grid-column: 1 / -1;">
+          <label>Nhãn hướng dẫn ô nhập (tùy chọn — hiển thị cho khách trên Bot &amp; Web)</label>
+          <input id="eppCustomLabel" type="text" placeholder="VD: Nhập Email nhận mời / Gửi ID Apple / Link Canva cần nâng..." />
+        </div>
         <div class="form-group">
           <label>Hiển thị bán</label>
           <select id="eppActive" style="width:100%;">
@@ -2918,12 +2932,19 @@
                     : '<span class="badge badge-ok">Đang bán</span>');
                 const shortKey = p.external_key ? (p.external_key.length > 10 ? p.external_key.slice(0, 10) + "…" : p.external_key) : ("#" + p.external_id);
                 const stockColor = p.stock > 0 ? '#f8fafc' : '#f87171';
+                const fm = p.form_mode || "none";
+                const fmBadgeColor = fm === "none"
+                  ? "background:rgba(148,163,184,0.14);color:#cbd5e1;"
+                  : "background:rgba(59,130,246,0.16);color:#93c5fd;";
                 return `
                   <tr>
                     <td>${serverBadgeHtml(p.provider_code)}</td>
                     <td>
                       <div class="td-title">${escapeAttr(p.name)}</div>
-                      <div class="td-sub">${escapeAttr(p.category_name || p.product_type)} • ${escapeAttr(shortKey)}${p.requires_customer_email || p.delivery_mode === 'add_mail' ? ' • Cần Email' : ''}</div>
+                      <div class="td-sub" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px;">
+                        <span>${escapeAttr(p.category_name || p.product_type)} • ${escapeAttr(shortKey)}</span>
+                        <span class="badge" style="${fmBadgeColor}padding:1px 7px;font-size:0.7rem;">${escapeAttr(formatFormModeLabel(fm))}</span>
+                      </div>
                     </td>
                     <td style="white-space:nowrap;">${fmtVnd(p.partner_price_vnd)}</td>
                     <td style="color:#fbbf24;font-weight:700;white-space:nowrap;">+${fmtVnd(profit)}</td>
@@ -2951,6 +2972,8 @@
       activePartnerProdId = id;
       const profit = p.sell_price_vnd - p.partner_price_vnd;
       const srvName = p.provider_code === "altivox" ? "Server 2 (API nội bộ mới)" : "Server 3 (API đối tác)";
+      const fmLabel = formatFormModeLabel(p.form_mode || "none");
+      const customLbl = p.custom_field_label ? ` (${escapeAttr(p.custom_field_label)})` : "";
       document.getElementById("ppdTitle").textContent = p.name;
       document.getElementById("ppdBody").innerHTML = `
         <div class="detail-grid">
@@ -2961,6 +2984,7 @@
           <div class="detail-item"><span>Giá bán ra khách</span><strong style="color:#34d399;">${fmtVnd(p.sell_price_vnd)}</strong></div>
           <div class="detail-item"><span>Kho / Đã bán</span><strong>${p.stock} còn / ${p.sold_count} đã bán</strong></div>
           <div class="detail-item"><span>Danh mục / Giao hàng</span><strong>${escapeAttr(p.category_name || "Không có")} (${escapeAttr(p.delivery_mode || p.product_type)})</strong></div>
+          <div class="detail-item"><span>Yêu cầu form khi mua</span><strong>${escapeAttr(fmLabel)}${customLbl}</strong></div>
           <div class="detail-item"><span>Đồng bộ gần nhất</span><strong>${new Date(p.last_synced_at).toLocaleString("vi-VN")}</strong></div>
         </div>
         <div style="font-size:0.78rem;color:var(--muted);margin-bottom:6px;font-weight:600;">Mô tả sản phẩm</div>
@@ -2983,6 +3007,8 @@
       document.getElementById("eppTitle").textContent = `Sửa [${srvTag}] — ${p.name}`;
       document.getElementById("eppSummary").innerHTML = `Giá gốc: <strong>${fmtVnd(p.partner_price_vnd)}</strong> • Giá bán hiện tại: <strong style="color:#34d399;">${fmtVnd(p.sell_price_vnd)}</strong>`;
       document.getElementById("eppCustomMarkup").value = p.custom_markup_vnd ?? "";
+      document.getElementById("eppFormMode").value = p.form_mode || "none";
+      document.getElementById("eppCustomLabel").value = p.custom_field_label || "";
       document.getElementById("eppActive").value = String(!!p.is_active);
       document.getElementById("eppMaint").value = String(!!p.is_maintenance);
       document.getElementById("eppMaintNote").value = p.maintenance_note || "Vui lòng thử lại sau.";
@@ -2995,6 +3021,8 @@
       const payload = {
         set_custom_markup: true,
         custom_markup_vnd: rawMk === "" ? null : Number(rawMk),
+        form_mode: document.getElementById("eppFormMode").value,
+        custom_field_label: document.getElementById("eppCustomLabel").value.trim(),
         is_active: document.getElementById("eppActive").value === "true",
         is_maintenance: document.getElementById("eppMaint").value === "true",
         maintenance_note: document.getElementById("eppMaintNote").value.trim() || "Vui lòng thử lại sau."
@@ -3008,6 +3036,12 @@
         closeModal("editPartnerProdModal");
         loadPartnerShopProducts();
       }
+    }
+
+    function copyPartnerOrderCustomerInput(orderId) {
+      const o = partnerOrdersById[orderId];
+      const txt = o ? (o.customer_input_decrypted || o.customer_email || "") : "";
+      if (txt) copyText(txt);
     }
 
     async function loadPartnerShopOrders() {
@@ -3028,7 +3062,7 @@
               <tr>
                 <th>Server</th>
                 <th>Mã đơn</th>
-                <th>Sản phẩm &amp; Email</th>
+                <th>Sản phẩm &amp; Thông tin khách</th>
                 <th>SL</th>
                 <th>Thu / Gốc / Lời</th>
                 <th>Trạng thái</th>
@@ -3040,13 +3074,19 @@
               ${orders.map(o => {
                 const badgeCls = o.status === 'COMPLETED' ? 'badge-ok' : o.status === 'REFUNDED' ? 'badge-err' : 'badge-warn';
                 const canAct = o.status === 'PENDING' || o.status === 'PROCESSING';
+                const custInfo = o.customer_input_decrypted || o.customer_email || "";
                 return `
                   <tr>
                     <td>${serverBadgeHtml(o.provider_code)}</td>
                     <td><strong>#${escapeAttr(o.order_code)}</strong></td>
                     <td>
                       <div class="td-title">${escapeAttr(o.product_name)}</div>
-                      ${o.customer_email ? `<div class="td-sub">Email: ${escapeAttr(o.customer_email)}</div>` : ""}
+                      ${custInfo ? `
+                        <div class="code-line" style="margin:5px 0 4px;padding:4px 8px;font-size:0.78rem;">
+                          <span style="word-break:break-all;">${escapeAttr(custInfo)}</span>
+                          <button class="btn btn-ghost btn-sm" onclick="copyPartnerOrderCustomerInput('${o.id}')" title="Copy thông tin khách"><i class="bx bx-copy"></i></button>
+                        </div>
+                      ` : ""}
                       ${o.upstream_order_code ? `<div class="td-sub">Mã nguồn: ${escapeAttr(o.upstream_order_code)}</div>` : ""}
                       ${o.error_note ? `<div style="font-size:0.74rem;color:#fca5a5;">${escapeAttr(o.error_note)}</div>` : ""}
                     </td>
@@ -3090,7 +3130,8 @@
       const o = partnerOrdersById[id];
       if (!o) return;
       pendingPartnerOrderId = id;
-      document.getElementById("cpoSummary").innerHTML = `Mã đơn: <strong>#${escapeAttr(o.order_code)}</strong> • Sản phẩm: <strong>${escapeAttr(o.product_name)}</strong> x${o.quantity}${o.customer_email ? `<br/>Email khách: <code>${escapeAttr(o.customer_email)}</code>` : ""}`;
+      const custInfo = o.customer_input_decrypted || o.customer_email || "";
+      document.getElementById("cpoSummary").innerHTML = `Mã đơn: <strong>#${escapeAttr(o.order_code)}</strong> • Sản phẩm: <strong>${escapeAttr(o.product_name)}</strong> x${o.quantity}${custInfo ? `<br/>Thông tin khách gửi: <code>${escapeAttr(custInfo)}</code>` : ""}`;
       document.getElementById("cpoDeliveredText").value = "";
       document.getElementById("completePartnerOrderModal").classList.add("open");
     }

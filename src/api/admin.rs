@@ -1858,9 +1858,11 @@ pub struct UpdatePartnerProductReq {
     pub is_active: Option<bool>,
     pub is_maintenance: Option<bool>,
     pub maintenance_note: Option<String>,
+    pub form_mode: Option<String>,
+    pub custom_field_label: Option<String>,
 }
 
-/// Update custom profit markup, visibility, or maintenance status of a synced product.
+/// Update custom profit markup, visibility, maintenance status, or purchase form config of a synced product.
 pub async fn update_partner_shop_product(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1885,6 +1887,8 @@ pub async fn update_partner_shop_product(
         payload.is_active,
         payload.is_maintenance,
         payload.maintenance_note.as_deref(),
+        payload.form_mode.as_deref(),
+        payload.custom_field_label.as_deref(),
     )
     .await?;
 
@@ -1962,12 +1966,19 @@ pub struct ListPartnerOrdersQuery {
     pub per_page: Option<u32>,
 }
 
-/// List Partner Shop purchase orders with revenue, partner cost & net profit.
+#[derive(Debug, Serialize)]
+pub struct AdminPartnerOrderView {
+    #[serde(flatten)]
+    pub order: PartnerOrder,
+    pub customer_input_decrypted: Option<String>,
+}
+
+/// List Partner Shop purchase orders with revenue, partner cost, net profit & decrypted customer form input.
 pub async fn list_partner_shop_orders(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
     Query(q): Query<ListPartnerOrdersQuery>,
-) -> Result<ApiResponse<Vec<PartnerOrder>>, AppError> {
+) -> Result<ApiResponse<Vec<AdminPartnerOrderView>>, AppError> {
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
     let offset = i64::from((page - 1) * per_page);
@@ -1975,8 +1986,20 @@ pub async fn list_partner_shop_orders(
         partner_repo::list_orders_for_admin(&state.pool, i64::from(per_page), offset).await?;
     let total_pages = ((total as f64) / (per_page as f64)).ceil() as u32;
 
+    let views: Vec<AdminPartnerOrderView> = orders
+        .into_iter()
+        .map(|o| {
+            let customer_input_decrypted =
+                partner_shop_service::decrypt_order_customer_input(&state, &o);
+            AdminPartnerOrderView {
+                order: o,
+                customer_input_decrypted,
+            }
+        })
+        .collect();
+
     Ok(ApiResponse::ok_paginated(
-        orders,
+        views,
         "Lấy danh sách đơn Shop đối tác thành công",
         ctx.request_id,
         PaginationMeta {

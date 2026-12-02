@@ -376,28 +376,71 @@ pub async fn handle_callback(
             return Ok(());
         }
 
-        if product.requires_customer_email || product.delivery_mode == "add_mail" {
+        if product.form_mode != "none" {
             state
                 .awaiting_partner_email
                 .write()
                 .await
                 .insert(telegram_id, (product_id, qty));
-            let line_hint = if qty > 1 {
-                format!("(Gửi <b>{qty} địa chỉ email</b>, mỗi email 1 dòng)")
+            let custom_note_line = if product.custom_field_label.trim().is_empty() {
+                String::new()
             } else {
-                "(Ví dụ: <code>tenban@gmail.com</code>)".to_string()
+                format!(
+                    "\n📌 Ghi chú yêu cầu: <i>{}</i>\n",
+                    messages::escape_html(product.custom_field_label.trim())
+                )
             };
-            let prompt = format!(
-                "📧 <b>Sản phẩm nâng cấp trực tiếp qua Email</b>\n\n\
-                 • Sản phẩm: <b>{}</b> x{qty}\n\
-                 • Số tiền thanh toán: <b>{} đ</b>\n\
-                 • Số dư ví hiện tại: <b>{} đ</b>\n\n\
-                 👇 Vui lòng <b>nhập địa chỉ Email</b> muốn kích hoạt gửi ngay tại đây {}:",
-                messages::escape_html(&product.name),
-                format_vnd(total_price),
-                format_vnd(balance),
-                line_hint,
-            );
+            let prompt = match product.form_mode.as_str() {
+                "email_only" => {
+                    let line_hint = if qty > 1 {
+                        format!("(Gửi <b>{qty} địa chỉ email</b>, mỗi email 1 dòng)")
+                    } else {
+                        "(Ví dụ: <code>tenban@gmail.com</code>)".to_string()
+                    };
+                    format!(
+                        "📧 <b>Sản phẩm nâng cấp trực tiếp qua Email</b>\n\n\
+                         • Sản phẩm: <b>{}</b> x{qty}\n\
+                         • Số tiền thanh toán: <b>{} đ</b>\n\
+                         • Số dư ví hiện tại: <b>{} đ</b>{}\n\
+                         👇 Vui lòng <b>nhập địa chỉ Email</b> muốn kích hoạt gửi ngay tại đây {}:",
+                        messages::escape_html(&product.name),
+                        format_vnd(total_price),
+                        format_vnd(balance),
+                        custom_note_line,
+                        line_hint,
+                    )
+                }
+                "mail_pass_2fa" => format!(
+                    "🔐 <b>Sản phẩm yêu cầu thông tin tài khoản để nâng cấp</b>\n\n\
+                     • Sản phẩm: <b>{}</b> x{qty}\n\
+                     • Số tiền thanh toán: <b>{} đ</b>\n\
+                     • Số dư ví hiện tại: <b>{} đ</b>{}\n\
+                     👇 Vui lòng gửi <b>1 tin nhắn đúng định dạng</b>:\n\
+                     <code>email@gmail.com | matkhau | ma_2fa_32_ky_tu</code>\n\
+                     <i>(Nếu tài khoản chưa bật 2FA, gửi: <code>email@gmail.com | matkhau</code>. Dữ liệu được mã hóa AES-256-GCM bảo mật.)</i>",
+                    messages::escape_html(&product.name),
+                    format_vnd(total_price),
+                    format_vnd(balance),
+                    custom_note_line,
+                ),
+                _ => {
+                    let ask = if product.custom_field_label.trim().is_empty() {
+                        "Vui lòng nhập đầy đủ thông tin / ID / Link / Ghi chú cần nâng cấp".to_string()
+                    } else {
+                        messages::escape_html(product.custom_field_label.trim())
+                    };
+                    format!(
+                        "📝 <b>Sản phẩm yêu cầu điền thông tin trước khi nâng cấp</b>\n\n\
+                         • Sản phẩm: <b>{}</b> x{qty}\n\
+                         • Số tiền thanh toán: <b>{} đ</b>\n\
+                         • Số dư ví hiện tại: <b>{} đ</b>\n\n\
+                         👇 <b>{ask}:</b>",
+                        messages::escape_html(&product.name),
+                        format_vnd(total_price),
+                        format_vnd(balance),
+                    )
+                }
+            };
             bot.send_message(chat_id, prompt)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(keyboards::back_to_home_keyboard())
@@ -415,7 +458,7 @@ pub async fn handle_callback(
             .unwrap_or(state.config.support_handle.as_str());
         let support_link = messages::render_support_link_html(support_handle);
 
-        match partner_shop_service::purchase_partner_product(&state, user, product_id, qty, None).await {
+        match partner_shop_service::purchase_partner_product(&state, user, product_id, qty, None, None).await {
             Ok(outcome) => {
                 if outcome.is_pending_manual {
                     let text = format!(

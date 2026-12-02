@@ -22,6 +22,8 @@ pub struct PartnerProduct {
     pub delivery_mode: String,
     pub is_upgrade_account: bool,
     pub requires_customer_email: bool,
+    pub form_mode: String,
+    pub custom_field_label: String,
     pub partner_price_vnd: i64,
     pub custom_markup_vnd: Option<i64>,
     pub sell_price_vnd: i64,
@@ -50,6 +52,8 @@ pub struct PublicPartnerProduct {
     pub category_emoji: Option<String>,
     pub delivery_mode: String,
     pub requires_customer_email: bool,
+    pub form_mode: String,
+    pub custom_field_label: String,
     pub sell_price_vnd: i64,
     pub stock: i32,
     pub sold_count: i32,
@@ -60,7 +64,7 @@ pub struct PublicPartnerProduct {
 impl From<PartnerProduct> for PublicPartnerProduct {
     fn from(p: PartnerProduct) -> Self {
         let is_s2 = p.provider_code == "altivox";
-        let needs_email = p.requires_customer_email || p.delivery_mode == "add_mail";
+        let needs_email = p.form_mode == "email_only";
         Self {
             id: p.id,
             provider_code: if is_s2 {
@@ -78,6 +82,8 @@ impl From<PartnerProduct> for PublicPartnerProduct {
             category_emoji: p.category_emoji,
             delivery_mode: p.delivery_mode,
             requires_customer_email: needs_email,
+            form_mode: p.form_mode,
+            custom_field_label: p.custom_field_label,
             sell_price_vnd: p.sell_price_vnd,
             stock: p.stock,
             sold_count: p.sold_count,
@@ -98,6 +104,10 @@ pub struct PartnerOrder {
     pub external_product_key: String,
     pub upstream_order_code: Option<String>,
     pub customer_email: Option<String>,
+    #[serde(skip_serializing)]
+    pub customer_input_encrypted: Option<Vec<u8>>,
+    #[serde(skip_serializing)]
+    pub customer_input_nonce: Option<Vec<u8>>,
     pub product_name: String,
     pub quantity: i32,
     pub unit_partner_price_vnd: i64,

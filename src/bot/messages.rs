@@ -670,16 +670,36 @@ pub fn partner_product_card(product: &PartnerProduct, support_handle: &str) -> S
     };
     let type_label = if product.product_type.eq_ignore_ascii_case("key") {
         "Key kích hoạt"
-    } else if product.requires_customer_email || product.delivery_mode == "add_mail" {
+    } else if product.form_mode == "email_only" {
         "Nâng cấp chính chủ theo Email"
+    } else if product.form_mode == "mail_pass_2fa" || product.form_mode == "custom_note" {
+        "Nâng cấp chính chủ theo yêu cầu"
     } else {
         "Tài khoản giao tự động"
+    };
+    let label_note = if product.custom_field_label.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (<i>{}</i>)",
+            escape_html(product.custom_field_label.trim())
+        )
+    };
+    let form_req_line = match product.form_mode.as_str() {
+        "email_only" => format!("📝 Yêu cầu khi mua: <b>Chỉ cần nhập Email</b>{label_note}\n"),
+        "mail_pass_2fa" => format!(
+            "📝 Yêu cầu khi mua: <b>Nhập Email | Mật khẩu | 2FA</b>{label_note}\n"
+        ),
+        "custom_note" => {
+            format!("📝 Yêu cầu khi mua: <b>Điền thông tin theo hướng dẫn</b>{label_note}\n")
+        }
+        _ => "📝 Yêu cầu khi mua: <b>Không cần nhập form — mua &amp; nhận ngay</b>\n".to_string(),
     };
 
     format!(
         "{icon} <b>{}</b>\n\
          {cat_line}{maint_line}🏷️ Loại: <b>{type_label}</b>\n\
-         💸 Giá bán: <b>{} đ</b>\n\
+         {form_req_line}💸 Giá bán: <b>{} đ</b>\n\
          📦 Tồn kho: <b>{} sản phẩm</b>\n\
          📊 Đã bán: <b>{}</b>\n\n\
          <blockquote>✏️ <b>Mô tả:</b>\n\

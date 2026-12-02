@@ -117,13 +117,18 @@ pub async fn upsert_synced_product(
     stock: i32,
 ) -> Result<PartnerProduct, AppError> {
     let sell_price_default = partner_price_vnd.saturating_add(default_markup_vnd);
+    let initial_form_mode = if requires_customer_email || delivery_mode == "add_mail" {
+        "email_only"
+    } else {
+        "none"
+    };
     let row = sqlx::query_as::<_, PartnerProduct>(
         "INSERT INTO partner_products (
             provider_code, external_id, external_key, name, description, product_type, emoji, image_url,
             category_id, category_name, category_emoji, category_sort, product_position,
             delivery_mode, is_upgrade_account, requires_customer_email,
-            partner_price_vnd, sell_price_vnd, stock, last_synced_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NOW())
+            partner_price_vnd, sell_price_vnd, stock, form_mode, last_synced_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, NOW())
          ON CONFLICT (provider_code, external_key) DO UPDATE SET
             external_id = EXCLUDED.external_id,
             name = EXCLUDED.name,
@@ -138,9 +143,9 @@ pub async fn upsert_synced_product(
             product_position = EXCLUDED.product_position,
             delivery_mode = EXCLUDED.delivery_mode,
             is_upgrade_account = EXCLUDED.is_upgrade_account,
-            requires_customer_email = EXCLUDED.requires_customer_email,
+            requires_customer_email = (partner_products.form_mode = 'email_only'),
             partner_price_vnd = EXCLUDED.partner_price_vnd,
-            sell_price_vnd = EXCLUDED.partner_price_vnd + COALESCE(partner_products.custom_markup_vnd, $20),
+            sell_price_vnd = EXCLUDED.partner_price_vnd + COALESCE(partner_products.custom_markup_vnd, $21),
             stock = EXCLUDED.stock,
             last_synced_at = NOW(),
             updated_at = NOW()
@@ -165,6 +170,7 @@ pub async fn upsert_synced_product(
     .bind(partner_price_vnd)
     .bind(sell_price_default)
     .bind(stock.max(0))
+    .bind(initial_form_mode)
     .bind(default_markup_vnd)
     .fetch_one(pool)
     .await?;
@@ -172,7 +178,7 @@ pub async fn upsert_synced_product(
     Ok(row)
 }
 
-/// Admin updates custom profit markup, visibility, or maintenance status of a synced partner product.
+/// Admin updates custom profit markup, visibility, maintenance status, or purchase form config of a synced partner product.
 #[allow(clippy::too_many_arguments)]
 pub async fn update_product_admin(
     pool: &PgPool,
@@ -183,11 +189,20 @@ pub async fn update_product_admin(
     is_active: Option<bool>,
     is_maintenance: Option<bool>,
     maintenance_note: Option<&str>,
+    form_mode: Option<&str>,
+    custom_field_label: Option<&str>,
 ) -> Result<PartnerProduct, AppError> {
     if let Some(m) = custom_markup_vnd {
         if m < 0 {
             return Err(AppError::Validation(
                 "Giá lời riêng của sản phẩm không được âm.".to_string(),
+            ));
+        }
+    }
+    if let Some(fm) = form_mode {
+        if !matches!(fm, "none" | "email_only" | "mail_pass_2fa" | "custom_note") {
+            return Err(AppError::Validation(
+                "Chế độ form không hợp lệ (chỉ chấp nhận none, email_only, mail_pass_2fa, custom_note).".to_string(),
             ));
         }
     }
@@ -202,8 +217,11 @@ pub async fn update_product_admin(
              is_active = COALESCE($4, is_active),
              is_maintenance = COALESCE($5, is_maintenance),
              maintenance_note = COALESCE($6, maintenance_note),
+             form_mode = COALESCE($7, form_mode),
+             custom_field_label = COALESCE($8, custom_field_label),
+             requires_customer_email = (COALESCE($7, form_mode) = 'email_only'),
              updated_at = NOW()
-         WHERE id = $7
+         WHERE id = $9
          RETURNING *",
     )
     .bind(set_custom_markup)
@@ -212,6 +230,8 @@ pub async fn update_product_admin(
     .bind(is_active)
     .bind(is_maintenance)
     .bind(maintenance_note.map(str::trim))
+    .bind(form_mode)
+    .bind(custom_field_label.map(str::trim))
     .bind(product_id)
     .fetch_optional(pool)
     .await?
@@ -267,6 +287,7 @@ pub async fn reserve_stock_tx(
     Ok(updated)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create_order_tx(
     tx: &mut Transaction<'_, Postgres>,
     order_code: &str,
@@ -275,6 +296,8 @@ pub async fn create_order_tx(
     quantity: i32,
     initial_status: &str,
     customer_email: Option<&str>,
+    customer_input_encrypted: Option<&[u8]>,
+    customer_input_nonce: Option<&[u8]>,
 ) -> Result<PartnerOrder, AppError> {
     let total_partner_cost = product.partner_price_vnd.saturating_mul(i64::from(quantity));
     let total_sell_price = product.sell_price_vnd.saturating_mul(i64::from(quantity));
@@ -284,9 +307,10 @@ pub async fn create_order_tx(
         "INSERT INTO partner_orders (
             order_code, user_id, partner_product_id, provider_code,
             external_product_id, external_product_key, customer_email,
+            customer_input_encrypted, customer_input_nonce,
             product_name, quantity, unit_partner_price_vnd, unit_sell_price_vnd,
             total_partner_cost_vnd, total_sell_price_vnd, profit_vnd, status
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          RETURNING *",
     )
     .bind(order_code)
@@ -296,6 +320,8 @@ pub async fn create_order_tx(
     .bind(product.external_id)
     .bind(&product.external_key)
     .bind(customer_email.map(str::trim).filter(|s| !s.is_empty()))
+    .bind(customer_input_encrypted)
+    .bind(customer_input_nonce)
     .bind(&product.name)
     .bind(quantity)
     .bind(product.partner_price_vnd)

@@ -861,6 +861,7 @@ pub struct WebBuyPartnerReq {
     pub product_id: Uuid,
     pub quantity: i32,
     pub customer_email: Option<String>,
+    pub customer_input: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -897,6 +898,7 @@ pub async fn web_buy_partner_product(
         payload.product_id,
         payload.quantity,
         payload.customer_email,
+        payload.customer_input,
     )
     .await?;
 
