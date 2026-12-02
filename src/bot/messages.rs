@@ -172,6 +172,234 @@ pub fn format_safe_telegram_html(input: &str, support_handle: &str) -> String {
     step2.replace(PLACEHOLDER, &link_html)
 }
 
+const WEB_TLDS: &[&str] = &[
+    "com", "net", "org", "io", "vn", "online", "me", "gg", "be", "ly", "ai", "app", "site",
+    "xyz", "pro", "co", "shop", "store", "top", "vip", "cc", "tv", "info", "dev", "club",
+    "link", "click", "so", "xin", "now", "edu", "gov", "us", "uk", "ru", "cn", "jp", "kr",
+    "in", "de", "fr", "eu", "asia", "tech", "cloud", "live", "one", "fun", "icu", "pw",
+    "to", "sh", "is", "gl", "yt", "id", "page", "work", "space", "digital", "world",
+    "today", "email", "services", "support", "help", "tools", "bot",
+];
+
+fn is_valid_domain_host(host: &str) -> bool {
+    let segs: Vec<&str> = host.split('.').collect();
+    if segs.len() < 2 {
+        return false;
+    }
+    if segs.iter().any(|s| {
+        s.is_empty()
+            || s.starts_with('-')
+            || s.ends_with('-')
+            || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }) {
+        return false;
+    }
+    let Some(last) = segs.last() else {
+        return false;
+    };
+    let last_low = last.to_ascii_lowercase();
+    if !WEB_TLDS.contains(&last_low.as_str()) {
+        return false;
+    }
+    // Require at least one ASCII letter before the final dot so decimals (`2.5`, `150.000`) never match
+    segs[..segs.len() - 1]
+        .iter()
+        .any(|s| s.chars().any(|c| c.is_ascii_alphabetic()))
+}
+
+fn scan_url_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() {
+        let b = bytes[end];
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'.' | b'_' | b'/' | b'?' | b'=' | b'&' | b'%' | b'#' | b'~' | b'+' | b':' | b'@' | b';' | b','
+            )
+        {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    while end > start
+        && matches!(
+            bytes[end - 1],
+            b'.' | b',' | b')' | b']' | b'>' | b'"' | b'\'' | b'!' | b'?' | b':' | b';'
+        )
+    {
+        end -= 1;
+    }
+    end
+}
+
+fn strip_links_on_line(line: &str) -> (String, bool) {
+    let lower = line.to_ascii_lowercase();
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut had_link = false;
+    let mut i = 0usize;
+
+    while i < line.len() {
+        // 1. Preserve emails (`user@domain.tld`) and standalone email/handle tokens (`@gmail.com`, `@kim12ad`)
+        if bytes[i] == b'@' {
+            out.push('@');
+            i += 1;
+            while i < line.len()
+                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'-' | b'_'))
+            {
+                out.push(bytes[i] as char);
+                i += 1;
+            }
+            continue;
+        }
+
+        // 2. Strip explicit `https://...`, `http://...`, `www....`
+        let rest_low = &lower[i..];
+        let explicit_pref = if rest_low.starts_with("https://") {
+            Some(8)
+        } else if rest_low.starts_with("http://") {
+            Some(7)
+        } else if rest_low.starts_with("www.")
+            && (i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[i - 1], b'.' | b'-' | b'_' | b'@')))
+        {
+            Some(4)
+        } else {
+            None
+        };
+
+        if let Some(plen) = explicit_pref {
+            let end = scan_url_end(bytes, i + plen);
+            had_link = true;
+            i = end;
+            continue;
+        }
+
+        // 3. Strip bare domains (`renewgpt.online/`, `driftz.net`, `adobe.com/profile`, `g.co/yourfamily`)
+        let at_token_start = i == 0
+            || !(bytes[i - 1].is_ascii_alphanumeric()
+                || matches!(bytes[i - 1], b'.' | b'-' | b'_' | b'@'));
+        if at_token_start && bytes[i].is_ascii_alphanumeric() {
+            let mut host_end = i;
+            while host_end < line.len()
+                && (bytes[host_end].is_ascii_alphanumeric()
+                    || matches!(bytes[host_end], b'.' | b'-'))
+            {
+                host_end += 1;
+            }
+            // Trim trailing dots/hyphens from host candidate
+            let mut clean_host_end = host_end;
+            while clean_host_end > i
+                && matches!(bytes[clean_host_end - 1], b'.' | b'-')
+            {
+                clean_host_end -= 1;
+            }
+
+            let followed_by_at = host_end < line.len() && bytes[host_end] == b'@';
+            if !followed_by_at && clean_host_end > i {
+                let host_candidate = &line[i..clean_host_end];
+                if is_valid_domain_host(host_candidate) {
+                    let mut url_end = clean_host_end;
+                    // Consume optional `/path...`, `?query...`, or `#fragment...`
+                    if url_end < line.len()
+                        && matches!(bytes[url_end], b'/' | b'?' | b'#')
+                    {
+                        url_end = scan_url_end(bytes, url_end);
+                    }
+                    had_link = true;
+                    i = url_end;
+                    continue;
+                }
+            }
+        }
+
+        let ch = line[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    (out, had_link)
+}
+
+/// Remove ALL external websites, URLs, and bare domain links from catalog product text
+/// (names, descriptions, categories, maintenance notes), while:
+/// - Rewriting external Telegram `@username` / `t.me/...` handles to `support_handle` (`@kim12ad`),
+/// - Preserving real emails (`customer@gmail.com`) and email domains (`@gmail.com`),
+/// - Preserving numeric version/price strings (`2.5`, `150.000`).
+pub fn sanitize_product_text(input: &str, support_handle: &str) -> String {
+    let uname = normalize_support_username(support_handle);
+    let target_url = format!("https://t.me/{uname}");
+    let target_at = format!("@{uname}");
+
+    // Normalize external TG links/handles to `@kim12ad` first so our own support handle stays intact
+    let tg_sanitized = sanitize_telegram_handles(input, support_handle).replace(&target_url, &target_at);
+
+    let mut cleaned_lines: Vec<String> = Vec::new();
+    let mut prev_blank = false;
+
+    for raw_line in tg_sanitized.lines() {
+        let (stripped, had_link) = strip_links_on_line(raw_line);
+        // Collapse repeated spaces/tabs inside the line
+        let mut collapsed = String::with_capacity(stripped.len());
+        let mut last_ws = false;
+        for ch in stripped.chars() {
+            if ch == ' ' || ch == '\t' {
+                if !last_ws {
+                    collapsed.push(' ');
+                    last_ws = true;
+                }
+            } else {
+                collapsed.push(ch);
+                last_ws = false;
+            }
+        }
+        let mut clean_line = collapsed.trim().to_string();
+        if had_link {
+            clean_line = clean_line
+                .replace("()", "")
+                .replace("[]", "")
+                .trim()
+                .to_string();
+            let trimmed_punct = clean_line.trim_matches(|c: char| {
+                matches!(c, ':' | '-' | '•' | '·' | '|' | ',' | ';' | '(' | ')' | '[' | ']')
+                    || c.is_whitespace()
+            });
+            if trimmed_punct.is_empty()
+                || clean_line.ends_with(':')
+                || clean_line.ends_with('-')
+                || clean_line.ends_with('→')
+                || clean_line.ends_with("=>")
+            {
+                continue;
+            }
+        }
+
+        if clean_line.is_empty() {
+            if !cleaned_lines.is_empty() && !prev_blank {
+                cleaned_lines.push(String::new());
+                prev_blank = true;
+            }
+        } else {
+            cleaned_lines.push(clean_line);
+            prev_blank = false;
+        }
+    }
+
+    while cleaned_lines.last().map(|s| s.is_empty()).unwrap_or(false) {
+        cleaned_lines.pop();
+    }
+
+    cleaned_lines.join("\n")
+}
+
+/// Strip external URLs/domains AND format `@kim12ad` as clickable Telegram HTML link.
+pub fn format_safe_product_html(input: &str, support_handle: &str) -> String {
+    let cleaned = sanitize_product_text(input, support_handle);
+    format_safe_telegram_html(&cleaned, support_handle)
+}
+
 pub fn welcome_message(
     full_name: &str,
     balance_vnd: i64,
@@ -297,13 +525,13 @@ pub fn gemini_plan_card(plan: &GeminiPlan, guide_url: &str, support_handle: &str
          ‼️ Vui lòng đọc kỹ tiêu đề sản phẩm &amp; mô tả trước khi mua hàng.\n\
          Chỉ hỗ trợ refund với những đơn hàng lỗi.\n\
          Hỗ trợ: {}",
-        format_safe_telegram_html(&plan.name, support_handle),
+        format_safe_product_html(&plan.name, support_handle),
         maintenance_line,
         form_req_line,
         format_vnd(plan.price_vnd),
         plan.available_stock,
         plan.sold_count,
-        format_safe_telegram_html(&plan.description_note, support_handle),
+        format_safe_product_html(&plan.description_note, support_handle),
         guide_line,
         render_support_link_html(support_handle)
     )
@@ -320,7 +548,7 @@ pub fn plan_maintenance_message(plan: &GeminiPlan) -> String {
          ══════════════════════════\n\n\
          {}",
         escape_html(&plan.name),
-        escape_html(note),
+        format_safe_product_html(note, "@kim12ad"),
     )
 }
 
@@ -428,12 +656,17 @@ pub fn partner_product_card(product: &PartnerProduct, support_handle: &str) -> S
         .category_name
         .as_deref()
         .filter(|s| !s.is_empty())
-        .map(|c| format!("📂 Danh mục: <b>{}</b>\n", escape_html(c)))
+        .map(|c| format!("📂 Danh mục: <b>{}</b>\n", format_safe_product_html(c, support_handle)))
         .unwrap_or_default();
     let desc_block = if product.description.trim().is_empty() {
         "Giao tài khoản / key tự động ngay lập tức sau khi thanh toán.".to_string()
     } else {
-        format_safe_telegram_html(product.description.trim(), support_handle)
+        let cleaned_desc = format_safe_product_html(product.description.trim(), support_handle);
+        if cleaned_desc.is_empty() {
+            "Xử lý nhanh chóng &amp; bảo mật 24/7.".to_string()
+        } else {
+            cleaned_desc
+        }
     };
     let type_label = if product.product_type.eq_ignore_ascii_case("key") {
         "Key kích hoạt"
@@ -453,7 +686,7 @@ pub fn partner_product_card(product: &PartnerProduct, support_handle: &str) -> S
          {desc_block}</blockquote>\n\n\
          ⚡ Xử lý nhanh chóng &amp; bảo mật 24/7.\n\
          🛟 Hỗ trợ: {}",
-        format_safe_telegram_html(&product.name, support_handle),
+        format_safe_product_html(&product.name, support_handle),
         format_vnd(product.sell_price_vnd),
         product.stock,
         product.sold_count,
@@ -503,5 +736,29 @@ mod tests {
             html,
             "Ib <a href=\"https://t.me/kim12ad\">@kim12ad</a> hoặc <a href=\"https://t.me/kim12ad\">@kim12ad</a>"
         );
+    }
+
+    #[test]
+    fn test_sanitize_product_text_strips_urls_and_bare_domains() {
+        let raw = "Gói Gemini Pro 150.000 đ (Seedance 2.5/2.0)\n\
+web nâng: https://renewgpt.online/\n\
+Video hd nâng, bên mình không hỗ trợ nâng hộ, khách tự xem và thao tác: https://www.youtube.com/watch?v=2v-vqxvYa7o\n\
+Truy cập driftz.net hoặc adobe.com/profile và g.co/yourfamily.\n\
+Gửi mail first.last@gmail.com (đuôi @gmail.com) cho @other_shop hoặc t.me/other_bot!";
+        let cleaned = sanitize_product_text(raw, "@kim12ad");
+        assert!(!cleaned.contains("renewgpt.online"));
+        assert!(!cleaned.contains("youtube.com"));
+        assert!(!cleaned.contains("web nâng:"));
+        assert!(!cleaned.contains("Video hd nâng"));
+        assert!(!cleaned.contains("driftz.net"));
+        assert!(!cleaned.contains("adobe.com"));
+        assert!(!cleaned.contains("g.co"));
+        assert!(!cleaned.contains("other_shop"));
+        assert!(!cleaned.contains("other_bot"));
+        assert!(cleaned.contains("150.000 đ"));
+        assert!(cleaned.contains("Seedance 2.5/2.0"));
+        assert!(cleaned.contains("first.last@gmail.com"));
+        assert!(cleaned.contains("đuôi @gmail.com"));
+        assert!(cleaned.contains("@kim12ad"));
     }
 }

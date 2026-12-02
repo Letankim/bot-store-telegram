@@ -370,12 +370,12 @@ pub async fn sync_partner_products(
             .category
             .as_ref()
             .and_then(|c| c.name.as_deref())
-            .map(|s| messages::sanitize_telegram_handles(s, &settings.support_handle));
+            .map(|s| messages::sanitize_product_text(s, &settings.support_handle));
         let cat_emoji = ext.category.as_ref().and_then(|c| c.emoji.as_deref());
         let cat_sort = ext.category.as_ref().and_then(|c| c.sort).unwrap_or(0);
 
-        let clean_name = messages::sanitize_telegram_handles(&ext.name, &settings.support_handle);
-        let clean_desc = messages::sanitize_telegram_handles(
+        let clean_name = messages::sanitize_product_text(&ext.name, &settings.support_handle);
+        let clean_desc = messages::sanitize_product_text(
             ext.description.as_deref().unwrap_or(""),
             &settings.support_handle,
         );
@@ -554,7 +554,7 @@ pub async fn sync_source2_products(
 
     let mut cat_map: HashMap<String, (i32, &str, String)> = HashMap::new();
     for c in &catalog.categories {
-        let clean_cat = messages::sanitize_telegram_handles(&c.name, &settings.support_handle);
+        let clean_cat = messages::sanitize_product_text(&c.name, &settings.support_handle);
         let em = emoji_for_category(&clean_cat);
         cat_map.insert(c.id.clone(), (c.position, em, clean_cat));
     }
@@ -588,14 +588,14 @@ pub async fn sync_source2_products(
             .or(ext.category.as_deref())
             .or_else(|| cat_entry.map(|e| e.2.as_str()))
             .unwrap_or("SẢN PHẨM KHÁC");
-        let clean_cat_name = messages::sanitize_telegram_handles(raw_cat_name, &settings.support_handle);
+        let clean_cat_name = messages::sanitize_product_text(raw_cat_name, &settings.support_handle);
         let cat_emoji = cat_entry
             .map(|e| e.1)
             .unwrap_or_else(|| emoji_for_category(&clean_cat_name));
         let cat_sort = cat_entry.map(|e| e.0).unwrap_or(999);
 
-        let clean_name = messages::sanitize_telegram_handles(&ext.name, &settings.support_handle);
-        let clean_desc = messages::sanitize_telegram_handles(
+        let clean_name = messages::sanitize_product_text(&ext.name, &settings.support_handle);
+        let clean_desc = messages::sanitize_product_text(
             ext.description.as_deref().unwrap_or(""),
             &settings.support_handle,
         );
@@ -1759,11 +1759,11 @@ pub async fn ingest_partner_alert_message(
     let settings = settings_repo::get_settings(&state.pool).await?;
     let markup_vnd = settings.partner_shop_markup_vnd.max(0);
     let sell_price_vnd = parsed.partner_price_vnd.saturating_add(markup_vnd);
-    let clean_name = messages::sanitize_telegram_handles(&parsed.product_name, &settings.support_handle);
+    let clean_name = messages::sanitize_product_text(&parsed.product_name, &settings.support_handle);
     let clean_desc_opt = parsed
         .description
         .as_deref()
-        .map(|d| messages::sanitize_telegram_handles(d, &settings.support_handle));
+        .map(|d| messages::sanitize_product_text(d, &settings.support_handle));
     let code = deterministic_auto_plan_code(&clean_name);
 
     let existing: Option<GeminiPlan> =

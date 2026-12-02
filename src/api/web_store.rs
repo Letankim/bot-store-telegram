@@ -156,12 +156,12 @@ pub async fn get_catalog(
             .await?
             .into_iter()
             .map(|mut p| {
-                p.name = crate::bot::messages::sanitize_telegram_handles(&p.name, &s.support_handle);
-                p.description_note = crate::bot::messages::sanitize_telegram_handles(
+                p.name = crate::bot::messages::sanitize_product_text(&p.name, &s.support_handle);
+                p.description_note = crate::bot::messages::sanitize_product_text(
                     &p.description_note,
                     &s.support_handle,
                 );
-                p.maintenance_note = crate::bot::messages::sanitize_telegram_handles(
+                p.maintenance_note = crate::bot::messages::sanitize_product_text(
                     &p.maintenance_note,
                     &s.support_handle,
                 );
@@ -184,16 +184,16 @@ pub async fn get_catalog(
             }
         })
         .map(|mut p| {
-            p.name = crate::bot::messages::sanitize_telegram_handles(&p.name, &s.support_handle);
+            p.name = crate::bot::messages::sanitize_product_text(&p.name, &s.support_handle);
             p.description =
-                crate::bot::messages::sanitize_telegram_handles(&p.description, &s.support_handle);
-            p.maintenance_note = crate::bot::messages::sanitize_telegram_handles(
+                crate::bot::messages::sanitize_product_text(&p.description, &s.support_handle);
+            p.maintenance_note = crate::bot::messages::sanitize_product_text(
                 &p.maintenance_note,
                 &s.support_handle,
             );
             p.category_name = p
                 .category_name
-                .map(|c| crate::bot::messages::sanitize_telegram_handles(&c, &s.support_handle));
+                .map(|c| crate::bot::messages::sanitize_product_text(&c, &s.support_handle));
             PublicPartnerProduct::from(p)
         })
         .collect();
