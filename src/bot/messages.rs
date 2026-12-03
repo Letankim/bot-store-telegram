@@ -522,8 +522,10 @@ pub fn gemini_plan_card(plan: &GeminiPlan, guide_url: &str, support_handle: &str
         String::new()
     };
 
+    let icon = crate::services::partner_shop_service::resolve_product_emoji(&plan.name, None, None);
+
     format!(
-        "🔹 <b>{}</b>\n\
+        "{icon} <b>{}</b>\n\
          {}{}💸 Giá: <b>{} đ</b>\n\
          📦 Tồn kho: <b>{} tài khoản</b>\n\
          📊 Đã bán: <b>{} tài khoản</b>\n\n\
@@ -653,7 +655,11 @@ pub fn maintenance_ended_broadcast_message(plan: &GeminiPlan) -> String {
 }
 
 pub fn partner_product_card(product: &PartnerProduct, support_handle: &str) -> String {
-    let icon = if product.emoji.is_empty() { "🛍️" } else { &product.emoji };
+    let icon = crate::services::partner_shop_service::resolve_product_emoji(
+        &product.name,
+        product.category_name.as_deref(),
+        Some(&product.emoji),
+    );
     let maint_line = if product.is_maintenance {
         "🔧 Trạng thái: <b>Đang bảo trì</b>\n"
     } else {

@@ -71,13 +71,20 @@ pub fn server1_plans_keyboard(plans: &[GeminiPlan]) -> InlineKeyboardMarkup {
     let mut rows: Vec<Vec<InlineKeyboardButton>> = plans
         .iter()
         .map(|p| {
-            let label = if p.is_maintenance {
-                format!("🔧 {} (Bảo trì) — {}đ", p.name, format_vnd(p.price_vnd))
+            let icon = if p.is_maintenance {
+                "🔧".to_string()
             } else if p.available_stock <= 0 {
-                format!("🔹 {} — {}đ (Hết hàng)", p.name, format_vnd(p.price_vnd))
+                "❌".to_string()
+            } else {
+                crate::services::partner_shop_service::resolve_product_emoji(&p.name, None, None)
+            };
+            let label = if p.is_maintenance {
+                format!("{icon} {} (Bảo trì) — {}đ", p.name, format_vnd(p.price_vnd))
+            } else if p.available_stock <= 0 {
+                format!("{icon} {} — {}đ (Hết hàng)", p.name, format_vnd(p.price_vnd))
             } else {
                 format!(
-                    "🔹 {} — {}đ [Còn {}]",
+                    "{icon} {} — {}đ [Còn {}]",
                     p.name,
                     format_vnd(p.price_vnd),
                     p.available_stock
@@ -139,13 +146,15 @@ pub fn partner_category_products_keyboard(
         .iter()
         .map(|p| {
             let icon = if p.is_maintenance {
-                "🔧"
+                "🔧".to_string()
             } else if p.stock <= 0 {
-                "❌"
-            } else if !p.emoji.is_empty() {
-                p.emoji.as_str()
+                "❌".to_string()
             } else {
-                "🔹"
+                crate::services::partner_shop_service::resolve_product_emoji(
+                    &p.name,
+                    p.category_name.as_deref(),
+                    Some(&p.emoji),
+                )
             };
             let label = if p.is_maintenance {
                 format!("{icon} {} (Bảo trì) — {}đ", p.name, format_vnd(p.sell_price_vnd))
@@ -205,12 +214,19 @@ pub fn unified_products_keyboard(
     let mut rows: Vec<Vec<InlineKeyboardButton>> = plans
         .iter()
         .map(|p| {
-            let label = if p.is_maintenance {
-                format!("🔧 {} (Bảo trì) — {}đ", p.name, format_vnd(p.price_vnd))
+            let icon = if p.is_maintenance {
+                "🔧".to_string()
             } else if p.available_stock <= 0 {
-                format!("🔹 {} — {}đ (Hết hàng)", p.name, format_vnd(p.price_vnd))
+                "❌".to_string()
             } else {
-                format!("🔹 {} — {}đ [Còn {}]", p.name, format_vnd(p.price_vnd), p.available_stock)
+                crate::services::partner_shop_service::resolve_product_emoji(&p.name, None, None)
+            };
+            let label = if p.is_maintenance {
+                format!("{icon} {} (Bảo trì) — {}đ", p.name, format_vnd(p.price_vnd))
+            } else if p.available_stock <= 0 {
+                format!("{icon} {} — {}đ (Hết hàng)", p.name, format_vnd(p.price_vnd))
+            } else {
+                format!("{icon} {} — {}đ [Còn {}]", p.name, format_vnd(p.price_vnd), p.available_stock)
             };
             vec![InlineKeyboardButton::callback(label, format!("plan:{}", p.id))]
         })
@@ -218,11 +234,15 @@ pub fn unified_products_keyboard(
 
     for p in partner_products {
         let icon = if p.is_maintenance {
-            "🔧"
-        } else if !p.emoji.is_empty() {
-            p.emoji.as_str()
+            "🔧".to_string()
+        } else if p.stock <= 0 {
+            "❌".to_string()
         } else {
-            "🔹"
+            crate::services::partner_shop_service::resolve_product_emoji(
+                &p.name,
+                p.category_name.as_deref(),
+                Some(&p.emoji),
+            )
         };
         let label = if p.is_maintenance {
             format!("{icon} {} (Bảo trì) — {}đ", p.name, format_vnd(p.sell_price_vnd))
@@ -420,11 +440,15 @@ pub fn partner_shop_list_keyboard(products: &[PartnerProduct]) -> InlineKeyboard
         .iter()
         .map(|p| {
             let icon = if p.is_maintenance {
-                "🔧"
-            } else if !p.emoji.is_empty() {
-                p.emoji.as_str()
+                "🔧".to_string()
+            } else if p.stock <= 0 {
+                "❌".to_string()
             } else {
-                "🛍️"
+                crate::services::partner_shop_service::resolve_product_emoji(
+                    &p.name,
+                    p.category_name.as_deref(),
+                    Some(&p.emoji),
+                )
             };
             let status_tag = if p.is_maintenance {
                 " (Bảo trì)".to_string()

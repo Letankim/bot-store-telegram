@@ -33,15 +33,10 @@ fn group_products_by_category(products: Vec<PartnerProduct>) -> Vec<CategoryBuck
             .filter(|s| !s.is_empty())
             .unwrap_or("SẢN PHẨM KHÁC");
         let key = raw_cat.to_uppercase();
-        let em = p
-            .category_emoji
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| partner_shop_service::emoji_for_category(raw_cat));
+        let em = partner_shop_service::resolve_category_emoji(raw_cat, p.category_emoji.as_deref());
         let entry = map.entry(key).or_insert_with(|| CategoryBucket {
             sort: p.category_sort,
-            emoji: em.to_string(),
+            emoji: em,
             name: raw_cat.to_string(),
             products: Vec::new(),
         });

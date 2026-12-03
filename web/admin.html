@@ -110,6 +110,223 @@
     const DEFAULT_TEMPLATE_FALLBACK =
       "✅ Đơn #{order_code} đã xong\n📦 {product_name}\n\n{items}";
 
+    const BRAND_PRESETS = [
+      { key: "gemini", emoji: "♊", label: "Gemini" },
+      { key: "chatgpt", emoji: "🤖", label: "ChatGPT" },
+      { key: "claude", emoji: "✴️", label: "Claude" },
+      { key: "grok", emoji: "🪐", label: "Grok" },
+      { key: "capcut", emoji: "✂️", label: "CapCut" },
+      { key: "canva", emoji: "🎨", label: "Canva" },
+      { key: "suno", emoji: "🎵", label: "Suno" },
+      { key: "veo", emoji: "🎬", label: "Veo3" },
+      { key: "kling", emoji: "🎞️", label: "Kling" },
+      { key: "higgsfield", emoji: "🧬", label: "Higgsfield" },
+      { key: "cursor", emoji: "💻", label: "Cursor" },
+      { key: "heygen", emoji: "💠", label: "HeyGen" },
+      { key: "elevenlabs", emoji: "🎙️", label: "ElevenLabs" },
+      { key: "perplexity", emoji: "🔍", label: "Perplexity" },
+      { key: "elsa", emoji: "🗣️", label: "Elsa" },
+      { key: "zoom", emoji: "📹", label: "Zoom" },
+      { key: "openart", emoji: "🖼️", label: "OpenArt" },
+      { key: "gamma", emoji: "📊", label: "Gamma" },
+      { key: "youtube", emoji: "▶️", label: "YouTube" },
+      { key: "netflix", emoji: "🍿", label: "Netflix" },
+      { key: "spotify", emoji: "🎧", label: "Spotify" },
+      { key: "key", emoji: "🔑", label: "Key/CDK" },
+    ];
+
+    function inferBrandKey(rawText) {
+      const up = String(rawText || "").toUpperCase();
+      if (/GEMINI|GG PRO|GOOGLE AI|GOOGLE ONE/.test(up)) return "gemini";
+      if (/CHATGPT|OPENAI|\bGPT\b|GPT-?4|GPT-?5/.test(up)) return "chatgpt";
+      if (/CLAUDE|ANTHROPIC/.test(up)) return "claude";
+      if (/GROK|\bXAI\b/.test(up)) return "grok";
+      if (/CAPCUT/.test(up)) return "capcut";
+      if (/CANVA/.test(up)) return "canva";
+      if (/SUNO/.test(up)) return "suno";
+      if (/VEO3|VEO2|\bVEO\b|\bSORA\b|RUNWAY|\bLUMA\b|\bPIKA\b/.test(up)) return "veo";
+      if (/KLING/.test(up)) return "kling";
+      if (/HIGG/.test(up)) return "higgsfield";
+      if (/CURSOR|WINDSURF|COPILOT|GITHUB|JETBRAINS|REPLIT|\bTRAE\b/.test(up)) return "cursor";
+      if (/HEYGEN/.test(up)) return "heygen";
+      if (/ELEVENLABS|11LABS/.test(up)) return "elevenlabs";
+      if (/PERPLEXITY/.test(up)) return "perplexity";
+      if (/ELSA/.test(up)) return "elsa";
+      if (/DUOLINGO/.test(up)) return "duolingo";
+      if (/\bZOOM\b/.test(up)) return "zoom";
+      if (/OPEN ?ART|MIDJOURNEY|LEONARDO|FREEPIK|IDEOGRAM|\bFLUX\b/.test(up)) return "openart";
+      if (/GAMMA/.test(up)) return "gamma";
+      if (/GRAMMARLY|QUILLBOT/.test(up)) return "grammarly";
+      if (/NOTION/.test(up)) return "notion";
+      if (/ADOBE|PHOTOSHOP|PREMIERE/.test(up)) return "adobe";
+      if (/MICROSOFT|OFFICE|WINDOWS|\b365\b/.test(up)) return "microsoft";
+      if (/YOUTUBE|YT PREMIUM|\bYT\b/.test(up)) return "youtube";
+      if (/NETFLIX/.test(up)) return "netflix";
+      if (/SPOTIFY|APPLE MUSIC|TIDAL/.test(up)) return "spotify";
+      if (/TELEGRAM/.test(up)) return "telegram";
+      if (/DISCORD|NITRO/.test(up)) return "discord";
+      if (/\bVPN\b|NORD|EXPRESSVPN|SURFSHARK|\bHMA\b/.test(up)) return "vpn";
+      if (/ICLOUD|ONEDRIVE|DROPBOX|GOOGLE DRIVE/.test(up)) return "cloud";
+      if (/\bMUSE\b|\bTOKEN\b|\bCDK\b|\bKEY\b/.test(up)) return "key";
+      return "default";
+    }
+
+    function inferBrandEmoji(rawText) {
+      const k = inferBrandKey(rawText);
+      const hit = BRAND_PRESETS.find((b) => b.key === k);
+      if (hit) return hit.emoji;
+      const extra = { duolingo: "🦉", grammarly: "✍️", notion: "📝", adobe: "🖌️", microsoft: "🪟", telegram: "✈️", discord: "🎮", vpn: "🛡️", cloud: "☁️" };
+      return extra[k] || "📦";
+    }
+
+    function BrandBadge({ name, category, emoji, size = 22 }) {
+      let key = inferBrandKey(name);
+      if (key === "default" && category) key = inferBrandKey(category);
+      const s = Math.max(16, size);
+      const inner = Math.round(s * 0.84);
+      const wrapStyle = (bg) => ({
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: s,
+        height: s,
+        borderRadius: 6,
+        background: bg,
+        border: "1px solid rgba(148, 163, 184, 0.3)",
+        flexShrink: 0,
+        verticalAlign: "middle",
+        overflow: "hidden"
+      });
+      const svgMap = {
+        gemini: ["#ffffff", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <defs><linearGradient id="admGm" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#4285f4" /><stop offset="55%" stopColor="#8b5cf6" /><stop offset="100%" stopColor="#ec4899" /></linearGradient></defs>
+            <path fill="url(#admGm)" d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10Z" />
+          </svg>
+        )],
+        chatgpt: ["#10a37f", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <circle cx="12" cy="12" r="5.5" fill="none" stroke="#fff" strokeWidth="1.8" />
+            <path d="M12 4.5v3M12 16.5v3M5.5 8.2l2.6 1.5M15.9 14.3l2.6 1.5M18.5 8.2l-2.6 1.5M8.1 14.3l-2.6 1.5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+        )],
+        claude: ["#d97757", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <path d="M12 4v16M4 12h16M6.3 6.3l11.4 11.4M17.7 6.3L6.3 17.7" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
+          </svg>
+        )],
+        grok: ["#111827", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <circle cx="12" cy="12" r="6.2" fill="none" stroke="#fff" strokeWidth="1.9" />
+            <path d="M6.5 17.5L17.5 6.5" stroke="#fff" strokeWidth="2.1" strokeLinecap="round" />
+          </svg>
+        )],
+        capcut: ["#111827", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <path d="M5 7h10l4 5-4 5H5l4-5-4-5Z" fill="none" stroke="#fff" strokeWidth="1.9" strokeLinejoin="round" />
+          </svg>
+        )],
+        canva: ["linear-gradient(135deg,#00c4cc,#7d2ae8)", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <path d="M15.6 8.6a4.8 4.8 0 1 0 0 6.8" fill="none" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" />
+          </svg>
+        )],
+        suno: ["#f97316", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <circle cx="10.5" cy="12" r="5.2" fill="none" stroke="#fff" strokeWidth="2" />
+            <path d="M15.7 7v8a2 2 0 1 1-1.5-1.9" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
+          </svg>
+        )],
+        veo: ["linear-gradient(135deg,#4f46e5,#9333ea)", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <polygon points="9,7 18,12 9,17" fill="#fff" />
+          </svg>
+        )],
+        kling: ["#0f172a", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <circle cx="9.5" cy="12" r="4.2" fill="none" stroke="#2dd4bf" strokeWidth="2" />
+            <circle cx="14.5" cy="12" r="4.2" fill="none" stroke="#a78bfa" strokeWidth="2" />
+          </svg>
+        )],
+        higgsfield: ["#18181b", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <path d="M5 14c2-5 4-5 6 0s4 5 8-3" fill="none" stroke="#bef264" strokeWidth="2.4" strokeLinecap="round" />
+          </svg>
+        )],
+        cursor: ["#0f172a", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <polygon points="12,4 19,8 19,16 12,20 5,16 5,8" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinejoin="round" />
+            <path d="M12 12l7-4M12 12v8M12 12L5 8" stroke="#60a5fa" strokeWidth="1.6" />
+          </svg>
+        )],
+        heygen: ["linear-gradient(135deg,#6366f1,#ec4899)", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <polygon points="12,4.5 19.5,12 12,19.5 4.5,12" fill="none" stroke="#fff" strokeWidth="2" />
+          </svg>
+        )],
+        elevenlabs: ["#ffffff", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <rect x="7.5" y="6" width="3" height="12" rx="1" fill="#111827" />
+            <rect x="13.5" y="6" width="3" height="12" rx="1" fill="#111827" />
+          </svg>
+        )],
+        perplexity: ["#0f766e", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <path d="M12 4v16M6 8l12 8M18 8L6 16" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+        )],
+        elsa: ["#06b6d4", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <path d="M6 12a6 6 0 0 1 12 0M8.5 12a3.5 3.5 0 0 1 7 0" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
+            <circle cx="12" cy="15.5" r="1.5" fill="#fff" />
+          </svg>
+        )],
+        zoom: ["#2d8cff", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <rect x="5" y="8" width="9.5" height="8" rx="2" fill="#fff" />
+            <polygon points="15.5,10 19.5,8 19.5,16 15.5,14" fill="#fff" />
+          </svg>
+        )],
+        openart: ["#ffffff", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <path d="M8.5 15.2a3.2 3.2 0 1 1 0-6.4c2.2 0 4.8 6.4 7 6.4a3.2 3.2 0 1 0 0-6.4c-2.2 0-4.8 6.4-7 6.4Z" fill="none" stroke="#111827" strokeWidth="2" />
+          </svg>
+        )],
+        gamma: ["#312e81", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <path d="M15.5 8.2a5 5 0 1 0 .5 6.8H12.5v-2.4h5.2" fill="none" stroke="#a5b4fc" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        )],
+        youtube: ["#ff0000", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <polygon points="9.5,7.5 17,12 9.5,16.5" fill="#fff" />
+          </svg>
+        )],
+        netflix: ["#141414", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <path d="M8 18V6l3.2 6.5V6h2.8v12l-3.2-6.5V18H8Z" fill="#e50914" />
+          </svg>
+        )],
+        spotify: ["#1db954", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <path d="M6.8 9.6c3.4-1 7.2-.8 10.4.6M7.6 12.8c2.8-.8 6-.6 8.6.5M8.6 15.8c2.2-.5 4.6-.4 6.6.4" fill="none" stroke="#fff" strokeWidth="1.9" strokeLinecap="round" />
+          </svg>
+        )],
+        key: ["#f59e0b", (
+          <svg viewBox="0 0 24 24" width={inner} height={inner}>
+            <circle cx="8.8" cy="12" r="3" fill="none" stroke="#fff" strokeWidth="2" />
+            <path d="M11.8 12h6.7M16 12v2.5" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
+          </svg>
+        )],
+      };
+      if (svgMap[key]) {
+        const [bg, svgEl] = svgMap[key];
+        return <span style={wrapStyle(bg)}>{svgEl}</span>;
+      }
+      const em = (emoji || "").trim() || inferBrandEmoji(name || category || "");
+      return <span style={{ ...wrapStyle("rgba(148,163,184,0.16)"), fontSize: Math.round(s * 0.6) }}>{em}</span>;
+    }
+
     async function apiFetch(path, options = {}) {
       try {
         const res = await fetch(path, {
@@ -1315,10 +1532,13 @@
           title: "Gói / Mã",
           key: "name",
           render: (_, p) => (
-            <div>
-              <Text strong>{p.name}</Text>
-              <div style={{ fontSize: 12, opacity: 0.65 }}>{p.code} • {p.duration_months} tháng</div>
-            </div>
+            <Space align="start" size={10}>
+              <BrandBadge name={p.name} emoji="♊" size={26} />
+              <div>
+                <Text strong>{p.name}</Text>
+                <div style={{ fontSize: 12, opacity: 0.65 }}>{p.code} • {p.duration_months} tháng</div>
+              </div>
+            </Space>
           )
         },
         {
@@ -1377,24 +1597,27 @@
           title: "Sản phẩm & Cấu hình Form",
           key: "name",
           render: (_, p) => (
-            <div>
-              <Text strong>{p.emoji ? `${p.emoji} ` : ""}{p.name}</Text>
-              <div style={{ marginTop: 4 }}>
-                <Space wrap size={4}>
-                  {p.is_manual && <Tag color="purple">Tự thêm</Tag>}
-                  <Tag>{p.category_name || p.product_type}</Tag>
-                  <Tag color={p.form_mode === "none" ? "default" : "blue"}>{formModeLabel(p.form_mode)}</Tag>
-                  {p.form_mode !== "none" && (
-                    <Tag color={p.form_timing === "after_buy" ? "purple" : "geekblue"}>
-                      {formTimingLabel(p.form_timing)}
-                    </Tag>
-                  )}
-                  {(p.delivery_image_url || p.delivery_info_note) && (
-                    <Tag color="green" icon={ic("PictureOutlined")}>Format riêng</Tag>
-                  )}
-                </Space>
+            <Space align="start" size={10}>
+              <BrandBadge name={p.name} category={p.category_name} emoji={p.emoji || p.category_emoji} size={26} />
+              <div>
+                <Text strong>{p.name}</Text>
+                <div style={{ marginTop: 4 }}>
+                  <Space wrap size={4}>
+                    {p.is_manual && <Tag color="purple">Tự thêm</Tag>}
+                    <Tag>{p.category_emoji ? `${p.category_emoji} ` : ""}{p.category_name || p.product_type}</Tag>
+                    <Tag color={p.form_mode === "none" ? "default" : "blue"}>{formModeLabel(p.form_mode)}</Tag>
+                    {p.form_mode !== "none" && (
+                      <Tag color={p.form_timing === "after_buy" ? "purple" : "geekblue"}>
+                        {formTimingLabel(p.form_timing)}
+                      </Tag>
+                    )}
+                    {(p.delivery_image_url || p.delivery_info_note) && (
+                      <Tag color="green" icon={ic("PictureOutlined")}>Format riêng</Tag>
+                    )}
+                  </Space>
+                </div>
               </div>
-            </div>
+            </Space>
           )
         },
         { title: "Giá gốc", dataIndex: "partner_price_vnd", width: 110, render: (v) => fmtVnd(v) },
@@ -1877,8 +2100,8 @@
                         <Select
                           value={ppFilterCat}
                           onChange={setPpFilterCat}
-                          style={{ width: 180 }}
-                          options={[{ value: "", label: "Tất cả Danh mục" }, ...ppCategories.map((c) => ({ value: c, label: c }))]}
+                          style={{ width: 200 }}
+                          options={[{ value: "", label: "Tất cả Danh mục" }, ...ppCategories.map((c) => ({ value: c, label: `${inferBrandEmoji(c)} ${c}` }))]}
                         />
                         <Select
                           value={ppFilterStock}
@@ -2324,7 +2547,12 @@
           {/* PARTNER PRODUCT DETAIL MODAL */}
           <Modal
             open={ppDetailModal.open}
-            title={ppDetailModal.data?.name || "Chi tiết sản phẩm"}
+            title={ppDetailModal.data ? (
+              <Space size={8}>
+                <BrandBadge name={ppDetailModal.data.name} category={ppDetailModal.data.category_name} emoji={ppDetailModal.data.emoji} size={22} />
+                <span>{ppDetailModal.data.name}</span>
+              </Space>
+            ) : "Chi tiết sản phẩm"}
             onCancel={() => setPpDetailModal({ open: false, data: null })}
             footer={[
               <Button key="close" onClick={() => setPpDetailModal({ open: false, data: null })}>Đóng</Button>,
@@ -2418,7 +2646,7 @@
                           <Input
                             value={ppEditModal.data.emoji}
                             onChange={(e) => setPpEditModal((p) => ({ ...p, data: { ...p.data, emoji: e.target.value } }))}
-                            placeholder="💎"
+                            placeholder="♊"
                           />
                         </Col>
                         <Col xs={24} md={10}>
@@ -2426,7 +2654,7 @@
                           <AutoComplete
                             style={{ width: "100%" }}
                             value={ppEditModal.data.category_name}
-                            options={ppCategories.map((c) => ({ value: c }))}
+                            options={ppCategories.map((c) => ({ value: c, label: `${inferBrandEmoji(c)} ${c}` }))}
                             onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, category_name: v } }))}
                             filterOption={(inputValue, option) =>
                               String(option?.value || "").toUpperCase().includes(String(inputValue || "").toUpperCase())
@@ -2454,6 +2682,34 @@
                               { value: "service", label: "Dịch vụ khác (service)" }
                             ]}
                           />
+                        </Col>
+                        <Col xs={24}>
+                          <div style={{ marginBottom: 6, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+                            <span style={{ fontSize: 12, opacity: 0.8 }}>Chọn nhanh Icon Thương hiệu (đồng bộ cả Emoji sản phẩm & Danh mục):</span>
+                            <Button
+                              size="small"
+                              onClick={() => {
+                                const d = ppEditModal.data;
+                                const pe = inferBrandEmoji(d.name || d.category_name);
+                                const ce = inferBrandEmoji(d.category_name || d.name);
+                                setPpEditModal((p) => ({ ...p, data: { ...p.data, emoji: pe, category_emoji: ce } }));
+                              }}
+                            >
+                              ✨ Tự nhận diện theo tên
+                            </Button>
+                          </div>
+                          <Space size={[4, 6]} wrap>
+                            {BRAND_PRESETS.map((b) => (
+                              <Button
+                                key={b.key}
+                                size="small"
+                                type={ppEditModal.data.emoji === b.emoji ? "primary" : "default"}
+                                onClick={() => setPpEditModal((p) => ({ ...p, data: { ...p.data, emoji: b.emoji, category_emoji: b.emoji } }))}
+                              >
+                                {b.emoji} {b.label}
+                              </Button>
+                            ))}
+                          </Space>
                         </Col>
                         <Col xs={12} md={8}>
                           <div style={{ marginBottom: 5 }}>Giá bán cho khách (VND) *</div>

@@ -98,53 +98,174 @@ pub struct PartnerPurchaseOutcome {
     pub is_pending_manual: bool,
 }
 
-pub fn emoji_for_category(name: &str) -> &'static str {
-    let up = name.to_uppercase();
-    if up.contains("CHATGPT") || up.contains("OPENAI") {
-        "🤖"
-    } else if up.contains("GROK") {
-        "🌑"
-    } else if up.contains("CAPCUT") {
-        "🎬"
-    } else if up.contains("CLAUDE") {
-        "✴️"
-    } else if up.contains("GEMINI") {
-        "💎"
-    } else if up.contains("CANVA") {
-        "🎨"
-    } else if up.contains("SUNO") {
-        "🎵"
-    } else if up.contains("VEO") || up.contains("SORA") {
-        "🎥"
-    } else if up.contains("KLING") {
-        "🎞️"
-    } else if up.contains("HIGG") {
-        "🧪"
-    } else if up.contains("CURSOR") {
-        "💻"
-    } else if up.contains("HEYGEN") || up.contains("ELSA") {
-        "🗣️"
-    } else if up.contains("ELEVENLABS") {
-        "🎙️"
-    } else if up.contains("PERPLEXITY") {
-        "🔍"
-    } else if up.contains("ZOOM") {
-        "📹"
-    } else if up.contains("GAMMA") {
-        "📊"
-    } else if up.contains("NETFLIX") {
-        "🍿"
-    } else if up.contains("GRAMMARLY") {
-        "✍️"
-    } else if up.contains("OPEN ART") || up.contains("OPENART") || up.contains("MIDJOURNEY") {
-        "🖼️"
-    } else if up.contains("SPOTIFY") {
-        "🎧"
-    } else if up.contains("YOUTUBE") {
-        "▶️"
-    } else {
-        "📦"
+fn has_word_token(up: &str, token: &str) -> bool {
+    let bytes = up.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = up[start..].find(token) {
+        let idx = start + rel;
+        let end = idx + token.len();
+        let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
     }
+    false
+}
+
+fn is_generic_or_outdated_emoji(e: &str) -> bool {
+    matches!(e.trim(), "" | "📦" | "🛍️" | "🔹" | "💎" | "🌑" | "🔥")
+}
+
+/// Infer the canonical brand emoji from a product or category name.
+/// Specific brand names ALWAYS take precedence over generic words like CDK/KEY/TOKEN.
+pub fn infer_brand_emoji(text: &str) -> Option<&'static str> {
+    let up = text.to_uppercase();
+    if up.contains("GEMINI") || up.contains("GG PRO") || up.contains("GOOGLE AI") || up.contains("GOOGLE ONE") {
+        Some("♊")
+    } else if up.contains("CHATGPT")
+        || up.contains("OPENAI")
+        || has_word_token(&up, "GPT")
+        || up.contains("GPT-4")
+        || up.contains("GPT4")
+        || up.contains("GPT-5")
+        || up.contains("GPT5")
+    {
+        Some("🤖")
+    } else if up.contains("CLAUDE") || up.contains("ANTHROPIC") {
+        Some("✴️")
+    } else if up.contains("GROK") || has_word_token(&up, "XAI") {
+        Some("🪐")
+    } else if up.contains("CAPCUT") {
+        Some("✂️")
+    } else if up.contains("CANVA") {
+        Some("🎨")
+    } else if up.contains("SUNO") {
+        Some("🎵")
+    } else if up.contains("VEO3")
+        || up.contains("VEO2")
+        || has_word_token(&up, "VEO")
+        || has_word_token(&up, "SORA")
+        || up.contains("RUNWAY")
+        || has_word_token(&up, "LUMA")
+        || has_word_token(&up, "PIKA")
+    {
+        Some("🎬")
+    } else if up.contains("KLING") {
+        Some("🎞️")
+    } else if up.contains("HIGG") {
+        Some("🧬")
+    } else if up.contains("CURSOR")
+        || up.contains("WINDSURF")
+        || up.contains("COPILOT")
+        || up.contains("GITHUB")
+        || up.contains("JETBRAINS")
+        || up.contains("REPLIT")
+        || has_word_token(&up, "TRAE")
+    {
+        Some("💻")
+    } else if up.contains("HEYGEN") {
+        Some("💠")
+    } else if up.contains("ELEVENLABS") || up.contains("11LABS") {
+        Some("🎙️")
+    } else if up.contains("PERPLEXITY") {
+        Some("🔍")
+    } else if up.contains("ELSA") {
+        Some("🗣️")
+    } else if up.contains("DUOLINGO") {
+        Some("🦉")
+    } else if has_word_token(&up, "ZOOM") {
+        Some("📹")
+    } else if up.contains("OPEN ART")
+        || up.contains("OPENART")
+        || up.contains("MIDJOURNEY")
+        || up.contains("LEONARDO")
+        || up.contains("FREEPIK")
+        || up.contains("IDEOGRAM")
+        || has_word_token(&up, "FLUX")
+    {
+        Some("🖼️")
+    } else if up.contains("GAMMA") {
+        Some("📊")
+    } else if up.contains("GRAMMARLY") || up.contains("QUILLBOT") {
+        Some("✍️")
+    } else if up.contains("NOTION") {
+        Some("📝")
+    } else if up.contains("ADOBE") || up.contains("PHOTOSHOP") || up.contains("PREMIERE") {
+        Some("🖌️")
+    } else if up.contains("MICROSOFT") || up.contains("OFFICE") || up.contains("WINDOWS") || has_word_token(&up, "365") {
+        Some("🪟")
+    } else if up.contains("YOUTUBE") || up.contains("YT PREMIUM") || has_word_token(&up, "YT") {
+        Some("▶️")
+    } else if up.contains("NETFLIX") {
+        Some("🍿")
+    } else if up.contains("SPOTIFY") || up.contains("APPLE MUSIC") || up.contains("TIDAL") {
+        Some("🎧")
+    } else if up.contains("TELEGRAM") {
+        Some("✈️")
+    } else if up.contains("DISCORD") || up.contains("NITRO") {
+        Some("🎮")
+    } else if has_word_token(&up, "VPN")
+        || up.contains("NORD")
+        || up.contains("EXPRESSVPN")
+        || up.contains("SURFSHARK")
+        || has_word_token(&up, "HMA")
+    {
+        Some("🛡️")
+    } else if up.contains("ICLOUD") || up.contains("ONEDRIVE") || up.contains("DROPBOX") || up.contains("GOOGLE DRIVE") {
+        Some("☁️")
+    } else if up.contains("LINKEDIN") {
+        Some("💼")
+    } else if has_word_token(&up, "MUSE")
+        || has_word_token(&up, "TOKEN")
+        || has_word_token(&up, "CDK")
+        || has_word_token(&up, "KEY")
+    {
+        Some("🔑")
+    } else {
+        None
+    }
+}
+
+pub fn emoji_for_category(name: &str) -> &'static str {
+    infer_brand_emoji(name).unwrap_or("📦")
+}
+
+pub fn resolve_category_emoji(category_name: &str, stored_emoji: Option<&str>) -> String {
+    if let Some(brand) = infer_brand_emoji(category_name) {
+        return brand.to_string();
+    }
+    if let Some(st) = stored_emoji.map(str::trim).filter(|s| !s.is_empty() && !is_generic_or_outdated_emoji(s)) {
+        return st.to_string();
+    }
+    if let Some(st) = stored_emoji.map(str::trim).filter(|s| !s.is_empty()) {
+        return st.to_string();
+    }
+    "📦".to_string()
+}
+
+pub fn resolve_product_emoji(
+    product_name: &str,
+    category_name: Option<&str>,
+    stored_emoji: Option<&str>,
+) -> String {
+    if let Some(st) = stored_emoji
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_generic_or_outdated_emoji(s))
+    {
+        return st.to_string();
+    }
+    if let Some(brand) = infer_brand_emoji(product_name) {
+        return brand.to_string();
+    }
+    if let Some(brand) = category_name.and_then(infer_brand_emoji) {
+        return brand.to_string();
+    }
+    if let Some(st) = stored_emoji.map(str::trim).filter(|s| !s.is_empty()) {
+        return st.to_string();
+    }
+    "🔹".to_string()
 }
 
 fn json_val_to_i64(v: &serde_json::Value) -> i64 {
@@ -371,7 +492,11 @@ pub async fn sync_partner_products(
             .as_ref()
             .and_then(|c| c.name.as_deref())
             .map(|s| messages::sanitize_product_text(s, &settings.support_handle));
-        let cat_emoji = ext.category.as_ref().and_then(|c| c.emoji.as_deref());
+        let raw_cat_emoji = ext.category.as_ref().and_then(|c| c.emoji.as_deref());
+        let resolved_cat_emoji = cat_name
+            .as_deref()
+            .map(|cn| resolve_category_emoji(cn, raw_cat_emoji))
+            .unwrap_or_else(|| resolve_category_emoji("SẢN PHẨM KHÁC", raw_cat_emoji));
         let cat_sort = ext.category.as_ref().and_then(|c| c.sort).unwrap_or(0);
 
         let clean_name = messages::sanitize_product_text(&ext.name, &settings.support_handle);
@@ -379,6 +504,15 @@ pub async fn sync_partner_products(
             ext.description.as_deref().unwrap_or(""),
             &settings.support_handle,
         );
+        let prod_emoji = infer_brand_emoji(&clean_name)
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                resolve_product_emoji(
+                    &clean_name,
+                    cat_name.as_deref(),
+                    ext.emoji.as_deref(),
+                )
+            });
 
         let updated = partner_repo::upsert_synced_product(
             &state.pool,
@@ -388,11 +522,11 @@ pub async fn sync_partner_products(
             &clean_name,
             &clean_desc,
             ext.product_type.as_deref().unwrap_or("account"),
-            ext.emoji.as_deref().unwrap_or(""),
+            &prod_emoji,
             ext.image_url.as_deref(),
             None,
             cat_name.as_deref(),
-            cat_emoji,
+            Some(resolved_cat_emoji.as_str()),
             cat_sort,
             0,
             "auto_stock",
@@ -552,10 +686,10 @@ pub async fn sync_source2_products(
     )
     .await?;
 
-    let mut cat_map: HashMap<String, (i32, &str, String)> = HashMap::new();
+    let mut cat_map: HashMap<String, (i32, String, String)> = HashMap::new();
     for c in &catalog.categories {
         let clean_cat = messages::sanitize_product_text(&c.name, &settings.support_handle);
-        let em = emoji_for_category(&clean_cat);
+        let em = resolve_category_emoji(&clean_cat, None);
         cat_map.insert(c.id.clone(), (c.position, em, clean_cat));
     }
 
@@ -590,14 +724,19 @@ pub async fn sync_source2_products(
             .unwrap_or("SẢN PHẨM KHÁC");
         let clean_cat_name = messages::sanitize_product_text(raw_cat_name, &settings.support_handle);
         let cat_emoji = cat_entry
-            .map(|e| e.1)
-            .unwrap_or_else(|| emoji_for_category(&clean_cat_name));
+            .map(|e| e.1.clone())
+            .unwrap_or_else(|| resolve_category_emoji(&clean_cat_name, None));
         let cat_sort = cat_entry.map(|e| e.0).unwrap_or(999);
 
         let clean_name = messages::sanitize_product_text(&ext.name, &settings.support_handle);
         let clean_desc = messages::sanitize_product_text(
             ext.description.as_deref().unwrap_or(""),
             &settings.support_handle,
+        );
+        let prod_emoji = resolve_product_emoji(
+            &clean_name,
+            Some(&clean_cat_name),
+            Some(&cat_emoji),
         );
         let d_mode = ext
             .delivery_mode
@@ -621,11 +760,11 @@ pub async fn sync_source2_products(
             &clean_name,
             &clean_desc,
             prod_type,
-            cat_emoji,
+            &prod_emoji,
             None,
             ext.category_id.as_deref(),
             Some(&clean_cat_name),
-            Some(cat_emoji),
+            Some(cat_emoji.as_str()),
             cat_sort,
             ext.position,
             d_mode,
@@ -2320,5 +2459,59 @@ mod tests {
         assert!(res_note.0.is_none());
         assert_eq!(res_note.1.as_deref(), Some("Link Canva: canva.com/team123"));
         assert!(validate_partner_form_input("custom_note", None, Some("   ")).is_err());
+    }
+
+    #[test]
+    fn test_brand_emoji_resolution_accuracy() {
+        // Specific brands beat generic CDK / KEY / TOKEN tokens
+        assert_eq!(infer_brand_emoji("CDK Gemini Pro Xiaomi 3 tháng (NW)"), Some("♊"));
+        assert_eq!(infer_brand_emoji("Gemini Pro Chính Chủ 6 Tháng"), Some("♊"));
+        assert_eq!(infer_brand_emoji("GG Pro 12 Tháng"), Some("♊"));
+        assert_eq!(infer_brand_emoji("Key ChatGPT Plus 1M"), Some("🤖"));
+        assert_eq!(infer_brand_emoji("GPT-4o Team Invite"), Some("🤖"));
+        assert_eq!(infer_brand_emoji("Claude Max 20x"), Some("✴️"));
+        assert_eq!(infer_brand_emoji("GROK SUPER"), Some("🪐"));
+        assert_eq!(infer_brand_emoji("CAPCUT PRO"), Some("✂️"));
+        assert_eq!(infer_brand_emoji("Canva Pro 1 năm"), Some("🎨"));
+        assert_eq!(infer_brand_emoji("Suno AI Credits"), Some("🎵"));
+        assert_eq!(infer_brand_emoji("VEO3 ULTRA"), Some("🎬"));
+        assert_eq!(infer_brand_emoji("KLING AI"), Some("🎞️"));
+        assert_eq!(infer_brand_emoji("HIGGFSFIELD"), Some("🧬"));
+        assert_eq!(infer_brand_emoji("CURSOR PRO"), Some("💻"));
+        assert_eq!(infer_brand_emoji("HEYGEN CREATOR"), Some("💠"));
+        assert_eq!(infer_brand_emoji("ELEVENLABS"), Some("🎙️"));
+        assert_eq!(infer_brand_emoji("PERPLEXITY PRO"), Some("🔍"));
+        assert_eq!(infer_brand_emoji("ELSA SPEAK"), Some("🗣️"));
+        assert_eq!(infer_brand_emoji("ZOOM PRO"), Some("📹"));
+        assert_eq!(infer_brand_emoji("OPEN ART"), Some("🖼️"));
+        assert_eq!(infer_brand_emoji("GAMMA AI"), Some("📊"));
+        assert_eq!(infer_brand_emoji("YouTube Premium"), Some("▶️"));
+        assert_eq!(infer_brand_emoji("Netflix 4K"), Some("🍿"));
+        assert_eq!(infer_brand_emoji("Spotify Premium"), Some("🎧"));
+        assert_eq!(infer_brand_emoji("Muse - 1 Billion Tokens (NW)"), Some("🔑"));
+
+        // Avoid short token false positives
+        assert_eq!(infer_brand_emoji("Mythical Pack"), None);
+        assert_eq!(infer_brand_emoji("Monkey Bundle"), None);
+
+        // Category resolution replaces outdated generic defaults, preserves unknown custom emojis
+        assert_eq!(resolve_category_emoji("GEMINI PRO", Some("💎")), "♊");
+        assert_eq!(resolve_category_emoji("GROK SUPER", Some("🌑")), "🪐");
+        assert_eq!(resolve_category_emoji("CAPCUT PRO", Some("🎬")), "✂️");
+        assert_eq!(resolve_category_emoji("CUSTOM CAT", Some("🛸")), "🛸");
+
+        // Product resolution upgrades generic stored emoji, respects intentional custom non-generic emoji
+        assert_eq!(
+            resolve_product_emoji("CDK Gemini Pro Xiaomi 3 tháng", Some("GEMINI PRO"), Some("💎")),
+            "♊"
+        );
+        assert_eq!(
+            resolve_product_emoji("Slot GPT Plus 1M", None, Some("🛍️")),
+            "🤖"
+        );
+        assert_eq!(
+            resolve_product_emoji("Custom VIP Service", None, Some("🛸")),
+            "🛸"
+        );
     }
 }

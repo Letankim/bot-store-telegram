@@ -262,10 +262,17 @@ pub async fn create_manual_product(
     } else {
         p.category_name.trim()
     };
-    let category_emoji = if p.category_emoji.trim().is_empty() {
-        "📦"
+    let category_emoji = if p.category_emoji.trim().is_empty() || p.category_emoji.trim() == "📦" {
+        crate::services::partner_shop_service::infer_brand_emoji(category_name).unwrap_or("📦")
     } else {
         p.category_emoji.trim()
+    };
+    let prod_emoji = if p.emoji.trim().is_empty() || p.emoji.trim() == "💎" {
+        crate::services::partner_shop_service::infer_brand_emoji(clean_name)
+            .or_else(|| crate::services::partner_shop_service::infer_brand_emoji(category_name))
+            .unwrap_or("💎")
+    } else {
+        p.emoji.trim()
     };
     let prod_type = if p.product_type.trim().is_empty() {
         "account"
@@ -305,7 +312,7 @@ pub async fn create_manual_product(
     .bind(clean_name)
     .bind(p.description.trim())
     .bind(prod_type)
-    .bind(p.emoji.trim())
+    .bind(prod_emoji)
     .bind(category_name)
     .bind(category_emoji)
     .bind(p.category_sort)
