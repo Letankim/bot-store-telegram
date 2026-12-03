@@ -44,8 +44,14 @@ pub fn build_router(state: SharedState) -> Router {
         .route("/partner-shop/balance", get(admin::get_partner_shop_balance))
         .route("/partner-shop/sync", post(admin::sync_partner_shop_now))
         .route("/partner-shop/sync-all", post(admin::sync_all_partner_sources))
-        .route("/partner-shop/products", get(admin::list_partner_shop_products))
-        .route("/partner-shop/products/{product_id}", put(admin::update_partner_shop_product))
+        .route(
+            "/partner-shop/products",
+            get(admin::list_partner_shop_products).post(admin::create_partner_shop_product),
+        )
+        .route(
+            "/partner-shop/products/{product_id}",
+            put(admin::update_partner_shop_product).delete(admin::delete_partner_shop_product),
+        )
         .route("/partner-shop/orders", get(admin::list_partner_shop_orders))
         .route("/partner-shop/orders/{order_id}/push-api", post(admin::push_partner_order_api))
         .route("/partner-shop/orders/{order_id}/complete", post(admin::complete_partner_order))

@@ -163,12 +163,12 @@ pub async fn update_partner_shop_settings(
     .fetch_one(pool)
     .await?;
 
-    // Recalculate sell_price_vnd ONLY for Server 3 (`partner_v1`) products that inherit global markup
+    // Recalculate sell_price_vnd ONLY for Server 3 (`partner_v1`) synced products that inherit global markup
     sqlx::query(
         "UPDATE partner_products
          SET sell_price_vnd = partner_price_vnd + $1,
              updated_at = NOW()
-         WHERE provider_code = 'partner_v1' AND custom_markup_vnd IS NULL",
+         WHERE provider_code = 'partner_v1' AND custom_markup_vnd IS NULL AND is_manual = FALSE",
     )
     .bind(markup_vnd)
     .execute(pool)
@@ -240,12 +240,12 @@ pub async fn update_source2_settings(
     .fetch_one(pool)
     .await?;
 
-    // Recalculate sell_price_vnd ONLY for Server 2 (`altivox`) products inheriting default markup
+    // Recalculate sell_price_vnd ONLY for Server 2 (`altivox`) synced products inheriting default markup
     sqlx::query(
         "UPDATE partner_products
          SET sell_price_vnd = partner_price_vnd + $1,
              updated_at = NOW()
-         WHERE provider_code = 'altivox' AND custom_markup_vnd IS NULL",
+         WHERE provider_code = 'altivox' AND custom_markup_vnd IS NULL AND is_manual = FALSE",
     )
     .bind(markup_vnd)
     .execute(pool)

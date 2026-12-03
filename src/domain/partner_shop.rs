@@ -33,6 +33,7 @@ pub struct PartnerProduct {
     pub sell_price_vnd: i64,
     pub stock: i32,
     pub sold_count: i32,
+    pub is_manual: bool,
     pub is_active: bool,
     pub is_maintenance: bool,
     pub maintenance_note: String,
@@ -131,4 +132,59 @@ pub struct PartnerOrder {
     pub error_note: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_public_partner_product_maps_manual_altivox_to_server2() {
+        let now = Utc::now();
+        let prod = PartnerProduct {
+            id: Uuid::new_v4(),
+            provider_code: "altivox".to_string(),
+            external_id: 0,
+            external_key: "manual_abc123".to_string(),
+            name: "Gói Custom Server 2".to_string(),
+            description: "Mô tả gói".to_string(),
+            product_type: "account".to_string(),
+            emoji: "💎".to_string(),
+            image_url: None,
+            category_id: None,
+            category_name: Some("GEMINI PRO".to_string()),
+            category_emoji: Some("✨".to_string()),
+            category_sort: 0,
+            product_position: 0,
+            delivery_mode: "manual".to_string(),
+            is_upgrade_account: false,
+            requires_customer_email: false,
+            form_mode: "mail_pass_2fa".to_string(),
+            form_timing: "after_buy".to_string(),
+            custom_field_label: "Nhập Mail|Pass|2FA".to_string(),
+            delivery_template: String::new(),
+            delivery_info_note: String::new(),
+            delivery_image_url: String::new(),
+            partner_price_vnd: 50_000,
+            custom_markup_vnd: Some(70_000),
+            sell_price_vnd: 120_000,
+            stock: 25,
+            sold_count: 0,
+            is_manual: true,
+            is_active: true,
+            is_maintenance: false,
+            maintenance_note: "Vui lòng thử lại sau.".to_string(),
+            last_synced_at: now,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let public = PublicPartnerProduct::from(prod);
+        assert_eq!(public.server_number, 2);
+        assert_eq!(public.provider_code, "server_2");
+        assert_eq!(public.form_mode, "mail_pass_2fa");
+        assert_eq!(public.form_timing, "after_buy");
+        assert_eq!(public.sell_price_vnd, 120_000);
+        assert!(!public.requires_customer_email);
+    }
 }

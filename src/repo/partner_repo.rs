@@ -178,6 +178,334 @@ pub async fn upsert_synced_product(
     Ok(row)
 }
 
+fn validate_partner_form_config(
+    form_mode: Option<&str>,
+    form_timing: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some(fm) = form_mode {
+        if !matches!(fm, "none" | "email_only" | "mail_pass_2fa" | "custom_note") {
+            return Err(AppError::Validation(
+                "Chế độ form không hợp lệ (chỉ chấp nhận none, email_only, mail_pass_2fa, custom_note).".to_string(),
+            ));
+        }
+    }
+    if let Some(ft) = form_timing {
+        if !matches!(ft, "before_buy" | "after_buy") {
+            return Err(AppError::Validation(
+                "Thời điểm nhập form chỉ hỗ trợ: before_buy hoặc after_buy.".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub struct CreateManualProductParams<'a> {
+    pub provider_code: &'a str,
+    pub name: &'a str,
+    pub description: &'a str,
+    pub product_type: &'a str,
+    pub emoji: &'a str,
+    pub category_name: &'a str,
+    pub category_emoji: &'a str,
+    pub category_sort: i32,
+    pub product_position: i32,
+    pub partner_price_vnd: i64,
+    pub sell_price_vnd: i64,
+    pub stock: i32,
+    pub is_active: bool,
+    pub is_maintenance: bool,
+    pub maintenance_note: &'a str,
+    pub form_mode: &'a str,
+    pub form_timing: &'a str,
+    pub custom_field_label: &'a str,
+    pub delivery_template: &'a str,
+    pub delivery_info_note: &'a str,
+    pub delivery_image_url: &'a str,
+}
+
+pub async fn create_manual_product(
+    pool: &PgPool,
+    p: CreateManualProductParams<'_>,
+) -> Result<PartnerProduct, AppError> {
+    if !matches!(p.provider_code, "altivox" | "partner_v1") {
+        return Err(AppError::Validation(
+            "Server không hợp lệ (chỉ hỗ trợ altivox [Server 2] hoặc partner_v1 [Server 3])."
+                .to_string(),
+        ));
+    }
+    let clean_name = p.name.trim();
+    if clean_name.is_empty() {
+        return Err(AppError::Validation(
+            "Tên sản phẩm không được để trống.".to_string(),
+        ));
+    }
+    if p.sell_price_vnd <= 0 {
+        return Err(AppError::Validation(
+            "Giá bán sản phẩm phải lớn hơn 0 đ.".to_string(),
+        ));
+    }
+    if p.partner_price_vnd < 0 {
+        return Err(AppError::Validation(
+            "Giá gốc không được âm.".to_string(),
+        ));
+    }
+    if p.stock < 0 {
+        return Err(AppError::Validation(
+            "Tồn kho không được âm.".to_string(),
+        ));
+    }
+    validate_partner_form_config(Some(p.form_mode), Some(p.form_timing))?;
+
+    let external_key = format!("manual_{}", Uuid::new_v4().simple());
+    let category_name = if p.category_name.trim().is_empty() {
+        "SẢN PHẨM KHÁC"
+    } else {
+        p.category_name.trim()
+    };
+    let category_emoji = if p.category_emoji.trim().is_empty() {
+        "📦"
+    } else {
+        p.category_emoji.trim()
+    };
+    let prod_type = if p.product_type.trim().is_empty() {
+        "account"
+    } else {
+        p.product_type.trim()
+    };
+    let maint_note = if p.maintenance_note.trim().is_empty() {
+        "Vui lòng thử lại sau."
+    } else {
+        p.maintenance_note.trim()
+    };
+    let custom_markup = p.sell_price_vnd.saturating_sub(p.partner_price_vnd).max(0);
+    let requires_email = p.form_mode == "email_only";
+
+    let created = sqlx::query_as::<_, PartnerProduct>(
+        "INSERT INTO partner_products (
+            provider_code, external_id, external_key, name, description, product_type, emoji,
+            category_name, category_emoji, category_sort, product_position,
+            delivery_mode, is_upgrade_account, requires_customer_email,
+            form_mode, form_timing, custom_field_label,
+            delivery_template, delivery_info_note, delivery_image_url,
+            partner_price_vnd, custom_markup_vnd, sell_price_vnd, stock,
+            is_manual, is_active, is_maintenance, maintenance_note, last_synced_at
+         ) VALUES (
+            $1, 0, $2, $3, $4, $5, $6,
+            $7, $8, $9, $10,
+            'manual', FALSE, $11,
+            $12, $13, $14,
+            $15, $16, $17,
+            $18, $19, $20, $21,
+            TRUE, $22, $23, $24, NOW()
+         )
+         RETURNING *",
+    )
+    .bind(p.provider_code)
+    .bind(&external_key)
+    .bind(clean_name)
+    .bind(p.description.trim())
+    .bind(prod_type)
+    .bind(p.emoji.trim())
+    .bind(category_name)
+    .bind(category_emoji)
+    .bind(p.category_sort)
+    .bind(p.product_position)
+    .bind(requires_email)
+    .bind(p.form_mode)
+    .bind(p.form_timing)
+    .bind(p.custom_field_label.trim())
+    .bind(p.delivery_template.trim())
+    .bind(p.delivery_info_note.trim())
+    .bind(p.delivery_image_url.trim())
+    .bind(p.partner_price_vnd)
+    .bind(custom_markup)
+    .bind(p.sell_price_vnd)
+    .bind(p.stock)
+    .bind(p.is_active)
+    .bind(p.is_maintenance)
+    .bind(maint_note)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(created)
+}
+
+pub struct UpdateManualProductParams<'a> {
+    pub product_id: Uuid,
+    pub name: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub product_type: Option<&'a str>,
+    pub emoji: Option<&'a str>,
+    pub category_name: Option<&'a str>,
+    pub category_emoji: Option<&'a str>,
+    pub category_sort: Option<i32>,
+    pub product_position: Option<i32>,
+    pub partner_price_vnd: Option<i64>,
+    pub sell_price_vnd: Option<i64>,
+    pub stock: Option<i32>,
+    pub is_active: Option<bool>,
+    pub is_maintenance: Option<bool>,
+    pub maintenance_note: Option<&'a str>,
+    pub form_mode: Option<&'a str>,
+    pub form_timing: Option<&'a str>,
+    pub custom_field_label: Option<&'a str>,
+    pub delivery_template: Option<&'a str>,
+    pub delivery_info_note: Option<&'a str>,
+    pub delivery_image_url: Option<&'a str>,
+}
+
+pub async fn update_manual_product_admin(
+    pool: &PgPool,
+    p: UpdateManualProductParams<'_>,
+) -> Result<PartnerProduct, AppError> {
+    if let Some(name) = p.name {
+        if name.trim().is_empty() {
+            return Err(AppError::Validation(
+                "Tên sản phẩm không được để trống.".to_string(),
+            ));
+        }
+    }
+    if let Some(sell) = p.sell_price_vnd {
+        if sell <= 0 {
+            return Err(AppError::Validation(
+                "Giá bán sản phẩm phải lớn hơn 0 đ.".to_string(),
+            ));
+        }
+    }
+    if let Some(cost) = p.partner_price_vnd {
+        if cost < 0 {
+            return Err(AppError::Validation("Giá gốc không được âm.".to_string()));
+        }
+    }
+    if let Some(st) = p.stock {
+        if st < 0 {
+            return Err(AppError::Validation("Tồn kho không được âm.".to_string()));
+        }
+    }
+    validate_partner_form_config(p.form_mode, p.form_timing)?;
+
+    let clean_cat = p.category_name.map(|s| {
+        if s.trim().is_empty() {
+            "SẢN PHẨM KHÁC"
+        } else {
+            s.trim()
+        }
+    });
+    let clean_cat_emoji = p.category_emoji.map(|s| {
+        if s.trim().is_empty() {
+            "📦"
+        } else {
+            s.trim()
+        }
+    });
+    let clean_type = p.product_type.map(|s| {
+        if s.trim().is_empty() {
+            "account"
+        } else {
+            s.trim()
+        }
+    });
+    let clean_maint = p.maintenance_note.map(|s| {
+        if s.trim().is_empty() {
+            "Vui lòng thử lại sau."
+        } else {
+            s.trim()
+        }
+    });
+
+    let updated = sqlx::query_as::<_, PartnerProduct>(
+        "UPDATE partner_products
+         SET name = COALESCE($1, name),
+             description = COALESCE($2, description),
+             product_type = COALESCE($3, product_type),
+             emoji = COALESCE($4, emoji),
+             category_name = COALESCE($5, category_name),
+             category_emoji = COALESCE($6, category_emoji),
+             category_sort = COALESCE($7, category_sort),
+             product_position = COALESCE($8, product_position),
+             partner_price_vnd = COALESCE($9, partner_price_vnd),
+             sell_price_vnd = COALESCE($10, sell_price_vnd),
+             custom_markup_vnd = GREATEST(
+                 0,
+                 COALESCE($10, sell_price_vnd) - COALESCE($9, partner_price_vnd)
+             ),
+             stock = COALESCE($11, stock),
+             is_active = COALESCE($12, is_active),
+             is_maintenance = COALESCE($13, is_maintenance),
+             maintenance_note = COALESCE($14, maintenance_note),
+             form_mode = COALESCE($15, form_mode),
+             form_timing = COALESCE($16, form_timing),
+             custom_field_label = COALESCE($17, custom_field_label),
+             delivery_template = COALESCE($18, delivery_template),
+             delivery_info_note = COALESCE($19, delivery_info_note),
+             delivery_image_url = COALESCE($20, delivery_image_url),
+             requires_customer_email = (COALESCE($15, form_mode) = 'email_only'),
+             updated_at = NOW()
+         WHERE id = $21 AND is_manual = TRUE
+         RETURNING *",
+    )
+    .bind(p.name.map(str::trim))
+    .bind(p.description.map(str::trim))
+    .bind(clean_type)
+    .bind(p.emoji.map(str::trim))
+    .bind(clean_cat)
+    .bind(clean_cat_emoji)
+    .bind(p.category_sort)
+    .bind(p.product_position)
+    .bind(p.partner_price_vnd)
+    .bind(p.sell_price_vnd)
+    .bind(p.stock)
+    .bind(p.is_active)
+    .bind(p.is_maintenance)
+    .bind(clean_maint)
+    .bind(p.form_mode)
+    .bind(p.form_timing)
+    .bind(p.custom_field_label.map(str::trim))
+    .bind(p.delivery_template.map(str::trim))
+    .bind(p.delivery_info_note.map(str::trim))
+    .bind(p.delivery_image_url.map(str::trim))
+    .bind(p.product_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound("Không tìm thấy sản phẩm tự thêm này.".to_string())
+    })?;
+
+    Ok(updated)
+}
+
+pub async fn delete_manual_product(pool: &PgPool, product_id: Uuid) -> Result<(), AppError> {
+    let prod = find_product_by_id(pool, product_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy sản phẩm.".to_string()))?;
+
+    if !prod.is_manual {
+        return Err(AppError::Validation(
+            "Chỉ có thể xóa sản phẩm do Admin tự thêm thủ công. Sản phẩm đồng bộ API chỉ nên Tạm ẩn.".to_string(),
+        ));
+    }
+
+    let order_cnt: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM partner_orders WHERE partner_product_id = $1")
+            .bind(product_id)
+            .fetch_one(pool)
+            .await?;
+
+    if order_cnt.0 > 0 {
+        return Err(AppError::Conflict(
+            "Sản phẩm này đã có đơn hàng nên không thể xóa. Vui lòng chuyển sang trạng thái Tạm ẩn."
+                .to_string(),
+        ));
+    }
+
+    sqlx::query("DELETE FROM partner_products WHERE id = $1 AND is_manual = TRUE")
+        .bind(product_id)
+        .execute(pool)
+        .await?;
+
+    Ok(())
+}
+
 /// Admin updates custom profit markup, visibility, maintenance status, purchase form & delivery format of a synced partner product.
 #[allow(clippy::too_many_arguments)]
 pub async fn update_product_admin(
@@ -203,20 +531,7 @@ pub async fn update_product_admin(
             ));
         }
     }
-    if let Some(fm) = form_mode {
-        if !matches!(fm, "none" | "email_only" | "mail_pass_2fa" | "custom_note") {
-            return Err(AppError::Validation(
-                "Chế độ form không hợp lệ (chỉ chấp nhận none, email_only, mail_pass_2fa, custom_note).".to_string(),
-            ));
-        }
-    }
-    if let Some(ft) = form_timing {
-        if !matches!(ft, "before_buy" | "after_buy") {
-            return Err(AppError::Validation(
-                "Thời điểm nhập form chỉ hỗ trợ: before_buy hoặc after_buy.".to_string(),
-            ));
-        }
-    }
+    validate_partner_form_config(form_mode, form_timing)?;
 
     let updated = sqlx::query_as::<_, PartnerProduct>(
         "UPDATE partner_products

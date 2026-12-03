@@ -463,13 +463,13 @@ pub async fn sync_partner_products(
         }
     }
 
-    // Mark ONLY Server 3 (`partner_v1`) products that disappeared from upstream as stock = 0
+    // Mark ONLY Server 3 (`partner_v1`) synced products that disappeared from upstream as stock = 0
     for old in &existing_all {
-        if !seen_external_keys.contains(&old.external_key) && old.stock > 0 {
+        if !old.is_manual && !seen_external_keys.contains(&old.external_key) && old.stock > 0 {
             let _ = sqlx::query(
                 "UPDATE partner_products
                  SET stock = 0, last_synced_at = NOW(), updated_at = NOW()
-                 WHERE id = $1 AND provider_code = 'partner_v1'",
+                 WHERE id = $1 AND provider_code = 'partner_v1' AND is_manual = FALSE",
             )
             .bind(old.id)
             .execute(&state.pool)
@@ -696,13 +696,13 @@ pub async fn sync_source2_products(
         }
     }
 
-    // Mark ONLY Server 2 (`altivox`) products missing from upstream as stock = 0
+    // Mark ONLY Server 2 (`altivox`) synced products missing from upstream as stock = 0
     for old in &existing_all {
-        if !seen_keys.contains(&old.external_key) && old.stock > 0 {
+        if !old.is_manual && !seen_keys.contains(&old.external_key) && old.stock > 0 {
             let _ = sqlx::query(
                 "UPDATE partner_products
                  SET stock = 0, last_synced_at = NOW(), updated_at = NOW()
-                 WHERE id = $1 AND provider_code = 'altivox'",
+                 WHERE id = $1 AND provider_code = 'altivox' AND is_manual = FALSE",
             )
             .bind(old.id)
             .execute(&state.pool)
@@ -1060,7 +1060,8 @@ pub async fn purchase_partner_product(
     } else {
         settings.partner_shop_order_mode.as_str()
     };
-    let force_manual = defer_input
+    let force_manual = pre_prod.is_manual
+        || defer_input
         || order_mode == "manual"
         || matches!(pre_prod.form_mode.as_str(), "mail_pass_2fa" | "custom_note")
         || (pre_prod.form_mode == "email_only" && !is_s2);
@@ -1490,11 +1491,23 @@ pub async fn admin_push_partner_order_to_api(
     order_id: Uuid,
 ) -> Result<(PartnerOrder, Vec<String>, crate::services::delivery_service::DeliveryReceipt), AppError> {
     let settings = settings_repo::get_settings(&state.pool).await?;
-    let order = partner_repo::mark_order_processing(&state.pool, order_id).await?;
-    let prod = partner_repo::find_product_by_id(&state.pool, order.partner_product_id)
+    let existing = partner_repo::find_order_by_id(&state.pool, order_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn hàng.".to_string()))?;
+    let prod = partner_repo::find_product_by_id(&state.pool, existing.partner_product_id)
         .await
         .ok()
         .flatten();
+    if prod.as_ref().map(|p| p.is_manual).unwrap_or(false)
+        || existing.external_product_key.starts_with("manual_")
+    {
+        return Err(AppError::Validation(
+            "Sản phẩm này do Admin tự thêm thủ công, không có trên API nguồn. Vui lòng dùng nút Giao hàng thủ công."
+                .to_string(),
+        ));
+    }
+
+    let order = partner_repo::mark_order_processing(&state.pool, order_id).await?;
 
     match dispatch_to_owning_provider(
         &settings,

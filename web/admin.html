@@ -94,7 +94,7 @@
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
     const {
       ConfigProvider, theme, Layout, Menu, Drawer, Grid, Button, Card, Row, Col,
-      Statistic, Table, Tag, Space, Tabs, Modal, Form, Input, InputNumber,
+      Statistic, Table, Tag, Space, Tabs, Modal, Form, Input, InputNumber, AutoComplete,
       Select, Switch, Checkbox, Badge, Alert, Tooltip, Typography, Divider,
       Descriptions, Popconfirm, Empty, Spin, message
     } = antd;
@@ -382,7 +382,7 @@
       // Modals & Drawers
       const [planModal, setPlanModal] = useState({ open: false, isNew: true, data: null });
       const [ppDetailModal, setPpDetailModal] = useState({ open: false, data: null });
-      const [ppEditModal, setPpEditModal] = useState({ open: false, data: null });
+      const [ppEditModal, setPpEditModal] = useState({ open: false, isNew: false, saving: false, data: null });
       const [completeModal, setCompleteModal] = useState({ open: false, kind: "s1", order: null, saving: false, state: {} });
       const [refundModal, setRefundModal] = useState({ open: false, kind: "s1", order: null, reason: "", saving: false });
       const [walletModal, setWalletModal] = useState({ open: false, user: null, delta: 50000, desc: "", saving: false });
@@ -902,15 +902,78 @@
         }
       };
 
+      const openNewPpModal = (defaultProvider) => {
+        setPpEditModal({
+          open: true,
+          isNew: true,
+          saving: false,
+          data: {
+            provider_code: defaultProvider || "altivox",
+            is_manual: true,
+            name: "",
+            description: "",
+            emoji: "💎",
+            product_type: "account",
+            category_name: "",
+            category_emoji: "📦",
+            category_sort: 0,
+            product_position: 0,
+            partner_price_vnd: 0,
+            sell_price_vnd: 50000,
+            stock: 100,
+            is_active: true,
+            is_maintenance: false,
+            maintenance_note: "Vui lòng thử lại sau.",
+            form_mode: "none",
+            form_timing: "before_buy",
+            custom_field_label: "",
+            delivery_template: "",
+            delivery_info_note: "",
+            delivery_image_url: ""
+          }
+        });
+      };
+
       const savePpEditModal = async () => {
-        const d = ppEditModal.data;
+        const { isNew, data: d } = ppEditModal;
         if (!d) return;
-        const rawMk = String(d.custom_markup_input ?? "").trim();
-        const json = await apiFetch(`/api/v1/admin/partner-shop/products/${d.id}`, {
-          method: "PUT",
-          body: JSON.stringify({
-            set_custom_markup: true,
-            custom_markup_vnd: rawMk === "" ? null : Number(rawMk),
+        const isManual = !!isNew || !!d.is_manual;
+        if (isManual) {
+          if (!String(d.name || "").trim()) return message.warning("Vui lòng nhập tên sản phẩm!");
+          if (Number(d.sell_price_vnd || 0) <= 0) return message.warning("Giá bán phải lớn hơn 0 đ!");
+        }
+
+        setPpEditModal((p) => ({ ...p, saving: true }));
+        let json;
+        if (isNew) {
+          json = await apiFetch("/api/v1/admin/partner-shop/products", {
+            method: "POST",
+            body: JSON.stringify({
+              provider_code: d.provider_code || "altivox",
+              name: (d.name || "").trim(),
+              description: (d.description || "").trim(),
+              product_type: d.product_type || "account",
+              emoji: (d.emoji || "💎").trim(),
+              category_name: (d.category_name || "").trim(),
+              category_emoji: (d.category_emoji || "📦").trim(),
+              category_sort: Number(d.category_sort || 0),
+              product_position: Number(d.product_position || 0),
+              partner_price_vnd: Number(d.partner_price_vnd || 0),
+              sell_price_vnd: Number(d.sell_price_vnd || 0),
+              stock: Number(d.stock ?? 0),
+              is_active: !!d.is_active,
+              is_maintenance: !!d.is_maintenance,
+              maintenance_note: (d.maintenance_note || "").trim() || "Vui lòng thử lại sau.",
+              form_mode: d.form_mode || "none",
+              form_timing: d.form_timing || "before_buy",
+              custom_field_label: (d.custom_field_label || "").trim(),
+              delivery_template: (d.delivery_template || "").trim(),
+              delivery_info_note: (d.delivery_info_note || "").trim(),
+              delivery_image_url: (d.delivery_image_url || "").trim()
+            })
+          });
+        } else {
+          const payload = {
             form_mode: d.form_mode || "none",
             form_timing: d.form_timing || "before_buy",
             custom_field_label: (d.custom_field_label || "").trim(),
@@ -920,13 +983,44 @@
             is_active: !!d.is_active,
             is_maintenance: !!d.is_maintenance,
             maintenance_note: (d.maintenance_note || "").trim() || "Vui lòng thử lại sau."
-          })
-        });
+          };
+          if (isManual) {
+            payload.name = (d.name || "").trim();
+            payload.description = (d.description || "").trim();
+            payload.product_type = d.product_type || "account";
+            payload.emoji = (d.emoji || "").trim();
+            payload.category_name = (d.category_name || "").trim();
+            payload.category_emoji = (d.category_emoji || "📦").trim();
+            payload.category_sort = Number(d.category_sort || 0);
+            payload.product_position = Number(d.product_position || 0);
+            payload.partner_price_vnd = Number(d.partner_price_vnd || 0);
+            payload.sell_price_vnd = Number(d.sell_price_vnd || 0);
+            payload.stock = Number(d.stock ?? 0);
+          } else {
+            const rawMk = String(d.custom_markup_input ?? "").trim();
+            payload.set_custom_markup = true;
+            payload.custom_markup_vnd = rawMk === "" ? null : Number(rawMk);
+          }
+          json = await apiFetch(`/api/v1/admin/partner-shop/products/${d.id}`, {
+            method: "PUT",
+            body: JSON.stringify(payload)
+          });
+        }
+
+        setPpEditModal((p) => ({ ...p, saving: false }));
         json.success ? message.success(json.message) : message.error(json.message);
         if (json.success) {
-          setPpEditModal({ open: false, data: null });
+          setPpEditModal({ open: false, isNew: false, saving: false, data: null });
           loadPartnerProducts();
         }
+      };
+
+      const deleteManualPartnerProduct = async (productId) => {
+        const json = await apiFetch(`/api/v1/admin/partner-shop/products/${productId}`, {
+          method: "DELETE"
+        });
+        json.success ? message.success(json.message) : message.error(json.message);
+        if (json.success) loadPartnerProducts();
       };
 
       // User actions
@@ -1140,9 +1234,12 @@
           width: 145,
           render: (_, o) => (
             <Space direction="vertical" size={3}>
-              <Tag color={o.provider_code === "altivox" ? "cyan" : "orange"}>
-                {o.provider_code === "altivox" ? "Server 2" : "Server 3"}
-              </Tag>
+              <Space size={4} wrap>
+                <Tag color={o.provider_code === "altivox" ? "cyan" : "orange"}>
+                  {o.provider_code === "altivox" ? "Server 2" : "Server 3"}
+                </Tag>
+                {String(o.external_product_key || "").startsWith("manual_") && <Tag color="purple">Thủ công</Tag>}
+              </Space>
               <Text strong>#{o.order_code}</Text>
               <Tag color={o.status === "COMPLETED" ? "success" : o.status === "REFUNDED" ? "error" : "warning"}>
                 {o.status}
@@ -1196,7 +1293,7 @@
           width: 225,
           render: (_, o) => (o.status === "PENDING" || o.status === "PROCESSING") ? (
             <Space wrap size={6}>
-              {!o.awaiting_customer_input && (
+              {!o.awaiting_customer_input && !String(o.external_product_key || "").startsWith("manual_") && (
                 <Popconfirm title="Đẩy đơn này sang API nguồn tương ứng?" onConfirm={() => pushPartnerOrderApi(o.id)}>
                   <Button size="small" type="primary" icon={ic("RocketOutlined")}>Đẩy API</Button>
                 </Popconfirm>
@@ -1281,9 +1378,10 @@
           key: "name",
           render: (_, p) => (
             <div>
-              <Text strong>{p.name}</Text>
+              <Text strong>{p.emoji ? `${p.emoji} ` : ""}{p.name}</Text>
               <div style={{ marginTop: 4 }}>
                 <Space wrap size={4}>
+                  {p.is_manual && <Tag color="purple">Tự thêm</Tag>}
                   <Tag>{p.category_name || p.product_type}</Tag>
                   <Tag color={p.form_mode === "none" ? "default" : "blue"}>{formModeLabel(p.form_mode)}</Tag>
                   {p.form_mode !== "none" && (
@@ -1312,7 +1410,7 @@
         {
           title: "Thao tác",
           key: "act",
-          width: 150,
+          width: 185,
           render: (_, p) => (
             <Space size={6}>
               <Button size="small" icon={ic("EyeOutlined")} onClick={() => setPpDetailModal({ open: true, data: p })} />
@@ -1320,10 +1418,19 @@
                 size="small"
                 type="primary"
                 icon={ic("EditOutlined")}
-                onClick={() => setPpEditModal({ open: true, data: { ...p, custom_markup_input: p.custom_markup_vnd ?? "" } })}
+                onClick={() => setPpEditModal({ open: true, isNew: false, saving: false, data: { ...p, custom_markup_input: p.custom_markup_vnd ?? "" } })}
               >
                 Sửa
               </Button>
+              {p.is_manual && (
+                <Popconfirm
+                  title="Xóa sản phẩm tự thêm này?"
+                  description="Chỉ xóa được khi sản phẩm chưa có đơn hàng."
+                  onConfirm={() => deleteManualPartnerProduct(p.id)}
+                >
+                  <Button size="small" danger icon={ic("DeleteOutlined")} />
+                </Popconfirm>
+              )}
             </Space>
           )
         }
@@ -1744,7 +1851,14 @@
 
                     <Card
                       title={`Danh sách sản phẩm Server 2 & 3 (${filteredPartnerProducts.length} / ${partnerProducts.length})`}
-                      extra={<Button icon={ic("ReloadOutlined")} onClick={loadPartnerProducts}>Tải lại</Button>}
+                      extra={
+                        <Space wrap>
+                          <Button type="primary" icon={ic("PlusOutlined")} onClick={() => openNewPpModal(ppFilterSrv || "altivox")}>
+                            Thêm sản phẩm Server 2 / 3
+                          </Button>
+                          <Button icon={ic("ReloadOutlined")} onClick={loadPartnerProducts}>Tải lại</Button>
+                        </Space>
+                      }
                     >
                       <Space wrap style={{ marginBottom: 14 }}>
                         <Input.Search
@@ -2220,7 +2334,7 @@
                 onClick={() => {
                   const p = ppDetailModal.data;
                   setPpDetailModal({ open: false, data: null });
-                  if (p) setPpEditModal({ open: true, data: { ...p, custom_markup_input: p.custom_markup_vnd ?? "" } });
+                  if (p) setPpEditModal({ open: true, isNew: false, saving: false, data: { ...p, custom_markup_input: p.custom_markup_vnd ?? "" } });
                 }}
               >
                 Chỉnh sửa
@@ -2231,7 +2345,10 @@
             {ppDetailModal.data && (
               <Space direction="vertical" size={12} style={{ width: "100%" }}>
                 <Descriptions column={{ xs: 1, sm: 2 }} bordered size="small">
-                  <Descriptions.Item label="Server">{ppDetailModal.data.provider_code === "altivox" ? "Server 2" : "Server 3"}</Descriptions.Item>
+                  <Descriptions.Item label="Server">
+                    {ppDetailModal.data.provider_code === "altivox" ? "Server 2" : "Server 3"}
+                    {ppDetailModal.data.is_manual && <Tag color="purple" style={{ marginLeft: 8 }}>Tự thêm</Tag>}
+                  </Descriptions.Item>
                   <Descriptions.Item label="Mã nguồn">{ppDetailModal.data.external_key || ppDetailModal.data.external_id}</Descriptions.Item>
                   <Descriptions.Item label="Giá gốc">{fmtVnd(ppDetailModal.data.partner_price_vnd)}</Descriptions.Item>
                   <Descriptions.Item label="Giá bán">{fmtVnd(ppDetailModal.data.sell_price_vnd)}</Descriptions.Item>
@@ -2245,13 +2362,16 @@
             )}
           </Modal>
 
-          {/* PARTNER PRODUCT EDIT MODAL (Server 2 & 3) */}
+          {/* PARTNER PRODUCT CREATE / EDIT MODAL (Server 2 & 3) */}
           <Modal
             open={ppEditModal.open}
-            title={`Cấu hình sản phẩm — ${ppEditModal.data?.name || ""}`}
-            onCancel={() => setPpEditModal({ open: false, data: null })}
+            title={ppEditModal.isNew
+              ? `Thêm sản phẩm mới (${ppEditModal.data?.provider_code === "partner_v1" ? "Server 3" : "Server 2"})`
+              : `Cấu hình sản phẩm — ${ppEditModal.data?.name || ""}`}
+            onCancel={() => setPpEditModal({ open: false, isNew: false, saving: false, data: null })}
             onOk={savePpEditModal}
-            okText="Lưu cấu hình"
+            confirmLoading={ppEditModal.saving}
+            okText={ppEditModal.isNew ? "Tạo sản phẩm ngay" : "Lưu cấu hình"}
             cancelText="Hủy"
             width={screens.md ? 820 : "95vw"}
             styles={{ body: { maxHeight: "75vh", overflowY: "auto" } }}
@@ -2261,8 +2381,150 @@
                 items={[
                   {
                     key: "price",
-                    label: "1. Giá & Trạng thái",
-                    children: (
+                    label: (ppEditModal.isNew || ppEditModal.data.is_manual) ? "1. Thông tin & Giá" : "1. Giá & Trạng thái",
+                    children: (ppEditModal.isNew || ppEditModal.data.is_manual) ? (
+                      <Row gutter={[12, 12]}>
+                        <Col xs={24}>
+                          <Alert
+                            type="info"
+                            showIcon
+                            message="Sản phẩm tự thêm (Thủ công)"
+                            description="Sản phẩm này được gắn cờ thủ công nên không bị ghi đè giá hay tồn kho khi hệ thống chạy đồng bộ API, và đơn hàng sẽ chuyển ADMIN xử lý + gửi Telegram theo mẫu bạn thiết lập."
+                          />
+                        </Col>
+                        <Col xs={24} md={8}>
+                          <div style={{ marginBottom: 5 }}>Server đích</div>
+                          <Select
+                            style={{ width: "100%" }}
+                            disabled={!ppEditModal.isNew}
+                            value={ppEditModal.data.provider_code || "altivox"}
+                            onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, provider_code: v } }))}
+                            options={[
+                              { value: "altivox", label: `${srvVisForm.server2_label || "Server 2"} (altivox)` },
+                              { value: "partner_v1", label: `${srvVisForm.server3_label || "Server 3"} (partner_v1)` }
+                            ]}
+                          />
+                        </Col>
+                        <Col xs={18} md={12}>
+                          <div style={{ marginBottom: 5 }}>Tên sản phẩm hiển thị *</div>
+                          <Input
+                            value={ppEditModal.data.name}
+                            onChange={(e) => setPpEditModal((p) => ({ ...p, data: { ...p.data, name: e.target.value } }))}
+                            placeholder="VD: Nâng cấp Gemini Pro chính chủ 3 tháng"
+                          />
+                        </Col>
+                        <Col xs={6} md={4}>
+                          <div style={{ marginBottom: 5 }}>Emoji</div>
+                          <Input
+                            value={ppEditModal.data.emoji}
+                            onChange={(e) => setPpEditModal((p) => ({ ...p, data: { ...p.data, emoji: e.target.value } }))}
+                            placeholder="💎"
+                          />
+                        </Col>
+                        <Col xs={24} md={10}>
+                          <div style={{ marginBottom: 5 }}>Danh mục (chọn có sẵn hoặc nhập mới)</div>
+                          <AutoComplete
+                            style={{ width: "100%" }}
+                            value={ppEditModal.data.category_name}
+                            options={ppCategories.map((c) => ({ value: c }))}
+                            onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, category_name: v } }))}
+                            filterOption={(inputValue, option) =>
+                              String(option?.value || "").toUpperCase().includes(String(inputValue || "").toUpperCase())
+                            }
+                            placeholder="VD: GEMINI PRO"
+                          />
+                        </Col>
+                        <Col xs={10} md={6}>
+                          <div style={{ marginBottom: 5 }}>Emoji danh mục</div>
+                          <Input
+                            value={ppEditModal.data.category_emoji}
+                            onChange={(e) => setPpEditModal((p) => ({ ...p, data: { ...p.data, category_emoji: e.target.value } }))}
+                            placeholder="📦"
+                          />
+                        </Col>
+                        <Col xs={14} md={8}>
+                          <div style={{ marginBottom: 5 }}>Loại sản phẩm</div>
+                          <Select
+                            style={{ width: "100%" }}
+                            value={ppEditModal.data.product_type || "account"}
+                            onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, product_type: v } }))}
+                            options={[
+                              { value: "account", label: "Tài khoản / Key (account)" },
+                              { value: "upgrade", label: "Nâng cấp chính chủ (upgrade)" },
+                              { value: "service", label: "Dịch vụ khác (service)" }
+                            ]}
+                          />
+                        </Col>
+                        <Col xs={12} md={8}>
+                          <div style={{ marginBottom: 5 }}>Giá bán cho khách (VND) *</div>
+                          <InputNumber
+                            style={{ width: "100%" }}
+                            min={1000}
+                            step={1000}
+                            value={Number(ppEditModal.data.sell_price_vnd || 0)}
+                            onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, sell_price_vnd: Number(v || 0) } }))}
+                          />
+                        </Col>
+                        <Col xs={12} md={8}>
+                          <div style={{ marginBottom: 5 }}>Giá vốn / gốc (VND)</div>
+                          <InputNumber
+                            style={{ width: "100%" }}
+                            min={0}
+                            step={1000}
+                            value={Number(ppEditModal.data.partner_price_vnd || 0)}
+                            onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, partner_price_vnd: Number(v || 0) } }))}
+                          />
+                        </Col>
+                        <Col xs={12} md={8}>
+                          <div style={{ marginBottom: 5 }}>Số lượng tồn kho</div>
+                          <InputNumber
+                            style={{ width: "100%" }}
+                            min={0}
+                            value={Number(ppEditModal.data.stock ?? 0)}
+                            onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, stock: Number(v || 0) } }))}
+                          />
+                        </Col>
+                        <Col xs={12} md={6}>
+                          <div style={{ marginBottom: 5 }}>Thứ tự danh mục</div>
+                          <InputNumber
+                            style={{ width: "100%" }}
+                            value={Number(ppEditModal.data.category_sort || 0)}
+                            onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, category_sort: Number(v || 0) } }))}
+                          />
+                        </Col>
+                        <Col xs={12} md={6}>
+                          <div style={{ marginBottom: 5 }}>Vị trí sản phẩm</div>
+                          <InputNumber
+                            style={{ width: "100%" }}
+                            value={Number(ppEditModal.data.product_position || 0)}
+                            onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, product_position: Number(v || 0) } }))}
+                          />
+                        </Col>
+                        <Col xs={12} md={6}>
+                          <div style={{ marginBottom: 5 }}>Hiển thị bán</div>
+                          <Select style={{ width: "100%" }} value={!!ppEditModal.data.is_active} onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, is_active: v } }))} options={[{ value: true, label: "Đang mở bán" }, { value: false, label: "Tạm ẩn" }]} />
+                        </Col>
+                        <Col xs={12} md={6}>
+                          <div style={{ marginBottom: 5 }}>Bảo trì</div>
+                          <Select style={{ width: "100%" }} value={!!ppEditModal.data.is_maintenance} onChange={(v) => setPpEditModal((p) => ({ ...p, data: { ...p.data, is_maintenance: v } }))} options={[{ value: false, label: "Bình thường" }, { value: true, label: "Đang bảo trì" }]} />
+                        </Col>
+                        <Col xs={24}>
+                          <div style={{ marginBottom: 5 }}>Mô tả chi tiết hiển thị trên Bot & Web</div>
+                          <Input.TextArea
+                            rows={4}
+                            value={ppEditModal.data.description}
+                            onChange={(e) => setPpEditModal((p) => ({ ...p, data: { ...p.data, description: e.target.value } }))}
+                            placeholder="Nhập chính sách bảo hành, hướng dẫn ngắn..."
+                          />
+                        </Col>
+                        {ppEditModal.data.is_maintenance && (
+                          <Col xs={24}>
+                            <div style={{ marginBottom: 5 }}>Nội dung thông báo bảo trì</div>
+                            <Input value={ppEditModal.data.maintenance_note} onChange={(e) => setPpEditModal((p) => ({ ...p, data: { ...p.data, maintenance_note: e.target.value } }))} />
+                          </Col>
+                        )}
+                      </Row>
+                    ) : (
                       <Row gutter={[12, 12]}>
                         <Col xs={24}>
                           <Alert type="info" message={`Giá gốc đối tác: ${fmtVnd(ppEditModal.data.partner_price_vnd)} • Giá bán hiện tại: ${fmtVnd(ppEditModal.data.sell_price_vnd)}`} />

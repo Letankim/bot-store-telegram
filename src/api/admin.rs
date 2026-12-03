@@ -2077,11 +2077,28 @@ pub async fn list_partner_shop_products(
 }
 
 #[derive(Debug, Deserialize)]
-pub struct UpdatePartnerProductReq {
-    /// When `Some(Some(val))` -> set custom markup; `Some(None)` -> reset to global default markup; `None` -> unchanged.
+pub struct CreatePartnerProductReq {
+    pub provider_code: String,
+    pub name: String,
     #[serde(default)]
-    pub set_custom_markup: bool,
-    pub custom_markup_vnd: Option<i64>,
+    pub description: String,
+    #[serde(default)]
+    pub product_type: String,
+    #[serde(default)]
+    pub emoji: String,
+    #[serde(default)]
+    pub category_name: String,
+    #[serde(default)]
+    pub category_emoji: String,
+    #[serde(default)]
+    pub category_sort: i32,
+    #[serde(default)]
+    pub product_position: i32,
+    #[serde(default)]
+    pub partner_price_vnd: i64,
+    pub sell_price_vnd: i64,
+    #[serde(default)]
+    pub stock: i32,
     pub is_active: Option<bool>,
     pub is_maintenance: Option<bool>,
     pub maintenance_note: Option<String>,
@@ -2093,7 +2110,81 @@ pub struct UpdatePartnerProductReq {
     pub delivery_image_url: Option<String>,
 }
 
-/// Update custom profit markup, visibility, maintenance status, purchase form, or delivery format of a synced product.
+/// Create a new manual product directly inside Server 2 (`altivox`) or Server 3 (`partner_v1`).
+pub async fn create_partner_shop_product(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(payload): Json<CreatePartnerProductReq>,
+) -> Result<ApiResponse<PartnerProduct>, AppError> {
+    let created = partner_repo::create_manual_product(
+        &state.pool,
+        partner_repo::CreateManualProductParams {
+            provider_code: &payload.provider_code,
+            name: &payload.name,
+            description: &payload.description,
+            product_type: &payload.product_type,
+            emoji: &payload.emoji,
+            category_name: &payload.category_name,
+            category_emoji: &payload.category_emoji,
+            category_sort: payload.category_sort,
+            product_position: payload.product_position,
+            partner_price_vnd: payload.partner_price_vnd,
+            sell_price_vnd: payload.sell_price_vnd,
+            stock: payload.stock,
+            is_active: payload.is_active.unwrap_or(true),
+            is_maintenance: payload.is_maintenance.unwrap_or(false),
+            maintenance_note: payload.maintenance_note.as_deref().unwrap_or("Vui lòng thử lại sau."),
+            form_mode: payload.form_mode.as_deref().unwrap_or("none"),
+            form_timing: payload.form_timing.as_deref().unwrap_or("before_buy"),
+            custom_field_label: payload.custom_field_label.as_deref().unwrap_or(""),
+            delivery_template: payload.delivery_template.as_deref().unwrap_or(""),
+            delivery_info_note: payload.delivery_info_note.as_deref().unwrap_or(""),
+            delivery_image_url: payload.delivery_image_url.as_deref().unwrap_or(""),
+        },
+    )
+    .await?;
+
+    let srv_label = if created.provider_code == "altivox" {
+        "Server 2"
+    } else {
+        "Server 3"
+    };
+    Ok(ApiResponse::ok(
+        created,
+        format!("Đã thêm sản phẩm mới vào {srv_label} thành công!"),
+        ctx.request_id,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdatePartnerProductReq {
+    /// When `set_custom_markup` is true: `Some(val)` sets custom markup, `None` resets to global default markup.
+    #[serde(default)]
+    pub set_custom_markup: bool,
+    pub custom_markup_vnd: Option<i64>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub product_type: Option<String>,
+    pub emoji: Option<String>,
+    pub category_name: Option<String>,
+    pub category_emoji: Option<String>,
+    pub category_sort: Option<i32>,
+    pub product_position: Option<i32>,
+    pub partner_price_vnd: Option<i64>,
+    pub sell_price_vnd: Option<i64>,
+    pub stock: Option<i32>,
+    pub is_active: Option<bool>,
+    pub is_maintenance: Option<bool>,
+    pub maintenance_note: Option<String>,
+    pub form_mode: Option<String>,
+    pub form_timing: Option<String>,
+    pub custom_field_label: Option<String>,
+    pub delivery_template: Option<String>,
+    pub delivery_info_note: Option<String>,
+    pub delivery_image_url: Option<String>,
+}
+
+/// Update synced partner product OR fully update a manually created product on Server 2 / Server 3.
 pub async fn update_partner_shop_product(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -2103,33 +2194,78 @@ pub async fn update_partner_shop_product(
     let settings = settings_repo::get_settings(&state.pool).await?;
     let existing = partner_repo::find_product_by_id(&state.pool, product_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("Không tìm thấy sản phẩm đối tác.".to_string()))?;
-    let default_markup = if existing.provider_code == "altivox" {
-        settings.source2_markup_vnd
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy sản phẩm.".to_string()))?;
+
+    let updated = if existing.is_manual {
+        partner_repo::update_manual_product_admin(
+            &state.pool,
+            partner_repo::UpdateManualProductParams {
+                product_id,
+                name: payload.name.as_deref(),
+                description: payload.description.as_deref(),
+                product_type: payload.product_type.as_deref(),
+                emoji: payload.emoji.as_deref(),
+                category_name: payload.category_name.as_deref(),
+                category_emoji: payload.category_emoji.as_deref(),
+                category_sort: payload.category_sort,
+                product_position: payload.product_position,
+                partner_price_vnd: payload.partner_price_vnd,
+                sell_price_vnd: payload.sell_price_vnd,
+                stock: payload.stock,
+                is_active: payload.is_active,
+                is_maintenance: payload.is_maintenance,
+                maintenance_note: payload.maintenance_note.as_deref(),
+                form_mode: payload.form_mode.as_deref(),
+                form_timing: payload.form_timing.as_deref(),
+                custom_field_label: payload.custom_field_label.as_deref(),
+                delivery_template: payload.delivery_template.as_deref(),
+                delivery_info_note: payload.delivery_info_note.as_deref(),
+                delivery_image_url: payload.delivery_image_url.as_deref(),
+            },
+        )
+        .await?
     } else {
-        settings.partner_shop_markup_vnd
+        let default_markup = if existing.provider_code == "altivox" {
+            settings.source2_markup_vnd
+        } else {
+            settings.partner_shop_markup_vnd
+        };
+        partner_repo::update_product_admin(
+            &state.pool,
+            product_id,
+            default_markup,
+            payload.set_custom_markup,
+            payload.custom_markup_vnd,
+            payload.is_active,
+            payload.is_maintenance,
+            payload.maintenance_note.as_deref(),
+            payload.form_mode.as_deref(),
+            payload.form_timing.as_deref(),
+            payload.custom_field_label.as_deref(),
+            payload.delivery_template.as_deref(),
+            payload.delivery_info_note.as_deref(),
+            payload.delivery_image_url.as_deref(),
+        )
+        .await?
     };
-    let updated = partner_repo::update_product_admin(
-        &state.pool,
-        product_id,
-        default_markup,
-        payload.set_custom_markup,
-        payload.custom_markup_vnd,
-        payload.is_active,
-        payload.is_maintenance,
-        payload.maintenance_note.as_deref(),
-        payload.form_mode.as_deref(),
-        payload.form_timing.as_deref(),
-        payload.custom_field_label.as_deref(),
-        payload.delivery_template.as_deref(),
-        payload.delivery_info_note.as_deref(),
-        payload.delivery_image_url.as_deref(),
-    )
-    .await?;
 
     Ok(ApiResponse::ok(
         updated,
         "Cập nhật sản phẩm thành công",
+        ctx.request_id,
+    ))
+}
+
+/// Delete a manually created product on Server 2 / Server 3 (only allowed when it has 0 orders).
+pub async fn delete_partner_shop_product(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(product_id): Path<Uuid>,
+) -> Result<ApiResponse<serde_json::Value>, AppError> {
+    partner_repo::delete_manual_product(&state.pool, product_id).await?;
+    Ok(ApiResponse::ok(
+        serde_json::json!({ "deleted": true, "id": product_id }),
+        "Đã xóa sản phẩm thủ công thành công!",
         ctx.request_id,
     ))
 }
