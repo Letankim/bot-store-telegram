@@ -271,6 +271,133 @@
       line-height: 1;
       overflow: hidden;
     }
+
+    /* Bright animated flowing spotlight effect for Gemini Pro products & categories */
+    @keyframes geminiBorderFlow {
+      0% { background-position: 0% 50%, 0% 50%; }
+      50% { background-position: 0% 50%, 100% 50%; }
+      100% { background-position: 0% 50%, 0% 50%; }
+    }
+    @keyframes geminiGradientRun {
+      0% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+      100% { background-position: 0% 50%; }
+    }
+    @keyframes geminiShimmerSweep {
+      0% { transform: translateX(-140%) skewX(-22deg); }
+      55%, 100% { transform: translateX(260%) skewX(-22deg); }
+    }
+    @keyframes geminiPulseGlow {
+      0%, 100% { box-shadow: 0 6px 22px rgba(59, 130, 246, 0.22), 0 0 16px rgba(236, 72, 153, 0.14); }
+      50% { box-shadow: 0 10px 30px rgba(99, 102, 241, 0.36), 0 0 26px rgba(56, 189, 248, 0.32); }
+    }
+
+    .pill-cat.gemini-pill {
+      position: relative;
+      overflow: hidden;
+      background: linear-gradient(110deg, #0ea5e9, #3b82f6, #8b5cf6, #ec4899, #0ea5e9);
+      background-size: 260% 260%;
+      border-color: transparent;
+      color: #ffffff;
+      font-weight: 700;
+      animation: geminiGradientRun 3.2s linear infinite;
+      box-shadow: 0 4px 16px rgba(59, 130, 246, 0.32);
+    }
+    .pill-cat.gemini-pill:hover {
+      filter: brightness(1.07);
+      color: #ffffff;
+    }
+    .pill-cat.gemini-pill.active {
+      background: linear-gradient(110deg, #0284c7, #2563eb, #7c3aed, #db2777, #0284c7);
+      background-size: 260% 260%;
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.45), 0 6px 22px rgba(99, 102, 241, 0.45);
+    }
+    .pill-cat.gemini-pill::after,
+    .btn-gemini-hot::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 45%;
+      height: 100%;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.46), transparent);
+      animation: geminiShimmerSweep 2.6s ease-in-out infinite;
+      pointer-events: none;
+    }
+    .gemini-mini-hot {
+      font-size: 0.65rem;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.26);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+    }
+
+    .plan-card.gemini-featured {
+      position: relative;
+      border: 2.5px solid transparent;
+      background:
+        linear-gradient(180deg, #ffffff 0%, #f5f3ff 100%) padding-box,
+        linear-gradient(120deg, #38bdf8, #3b82f6, #a855f7, #ec4899, #22d3ee, #38bdf8) border-box;
+      background-size: 100% 100%, 300% 300%;
+      animation: geminiBorderFlow 3.5s linear infinite, geminiPulseGlow 3s ease-in-out infinite;
+    }
+    .plan-card.gemini-featured:hover {
+      transform: translateY(-3px);
+      border-color: transparent;
+    }
+    .plan-card.gemini-featured .plan-price {
+      background: linear-gradient(90deg, #0284c7, #4f46e5, #db2777, #0284c7);
+      background-size: 220% 220%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: geminiGradientRun 3.5s linear infinite;
+    }
+    .gemini-ribbon {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      color: #ffffff;
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+      background: linear-gradient(110deg, #0ea5e9, #6366f1, #ec4899, #0ea5e9);
+      background-size: 240% 240%;
+      animation: geminiGradientRun 3s linear infinite;
+      box-shadow: 0 3px 10px rgba(99, 102, 241, 0.28);
+    }
+    .btn-gemini-hot {
+      position: relative;
+      overflow: hidden;
+      background: linear-gradient(110deg, #0284c7, #2563eb, #7c3aed, #ec4899, #06b6d4);
+      background-size: 260% 260%;
+      color: #ffffff;
+      border-color: transparent;
+      animation: geminiGradientRun 3s linear infinite;
+      box-shadow: 0 6px 18px rgba(79, 70, 229, 0.34);
+    }
+    .btn-gemini-hot:hover:not(:disabled) {
+      filter: brightness(1.08);
+      box-shadow: 0 8px 24px rgba(124, 58, 237, 0.42);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .pill-cat.gemini-pill,
+      .pill-cat.gemini-pill::after,
+      .btn-gemini-hot,
+      .btn-gemini-hot::after,
+      .plan-card.gemini-featured,
+      .plan-card.gemini-featured .plan-price,
+      .gemini-ribbon {
+        animation: none !important;
+      }
+    }
     .plan-price {
       font-size: 1.25rem;
       font-weight: 800;
@@ -1301,12 +1428,18 @@
         box.style.display = "none";
         return;
       }
+      cats.sort((a, b) => {
+        const ag = inferBrandKey(a.name) === "gemini" ? 0 : 1;
+        const bg = inferBrandKey(b.name) === "gemini" ? 0 : 1;
+        return ag - bg;
+      });
       webCategoriesList = cats;
       box.style.display = "flex";
       const allBtn = `<button class="pill-btn pill-cat ${selectedWebCategory === '' ? 'active' : ''}" onclick="selectWebCategoryByIdx(-1)">Tất cả danh mục</button>`;
-      const catBtns = cats.map((c, idx) =>
-        `<button class="pill-btn pill-cat ${selectedWebCategory === c.name ? 'active' : ''}" onclick="selectWebCategoryByIdx(${idx})">${renderBrandBadge(c.name, "", c.emoji, 18)} ${esc(c.name)}</button>`
-      );
+      const catBtns = cats.map((c, idx) => {
+        const isGemCat = inferBrandKey(c.name) === "gemini";
+        return `<button class="pill-btn pill-cat ${isGemCat ? 'gemini-pill ' : ''}${selectedWebCategory === c.name ? 'active' : ''}" onclick="selectWebCategoryByIdx(${idx})">${renderBrandBadge(c.name, "", c.emoji, 18)} ${esc(c.name)}${isGemCat ? ' <span class="gemini-mini-hot">HOT</span>' : ''}</button>`;
+      });
       box.innerHTML = allBtn + catBtns.join("");
     }
 
@@ -1337,6 +1470,8 @@
       }
 
       const planCards = visiblePlans.map(p => {
+        const isGemini = inferBrandKey(p.name) === "gemini";
+        const isSpotlight = isGemini && !p.is_maintenance && p.available_stock > 0;
         const badge = p.is_maintenance
           ? '<span class="badge badge-warn"><i class="bx bx-wrench"></i> Đang bảo trì</span>'
           : (p.available_stock > 0
@@ -1346,7 +1481,7 @@
         const btnLabel = p.is_maintenance
           ? '<i class="bx bx-wrench"></i> Đang bảo trì'
           : (p.available_stock > 0
-            ? '<i class="bx bx-cart-add"></i> Mua ngay'
+            ? (isGemini ? '<i class="bx bxs-bolt"></i> Chọn mua Gemini Pro' : '<i class="bx bx-cart-add"></i> Mua ngay')
             : '<i class="bx bx-x-circle"></i> Tạm hết hàng');
 
         const srvTag = srvLabelMap[1] || "Server 1";
@@ -1359,8 +1494,9 @@
             : '<span><i class="bx bx-edit"></i> Nhập form khi mua</span>');
 
         return `
-          <div class="plan-card">
+          <div class="plan-card ${isSpotlight ? 'gemini-featured' : ''}">
             <div>
+              ${isSpotlight ? '<div class="gemini-ribbon"><i class="bx bxs-star"></i> BÁN CHẠY • NỔI BẬT</div>' : ''}
               <div class="plan-top">
                 <div class="plan-name-wrap">
                   ${renderBrandBadge(p.name, "", "♊", 28)}
@@ -1377,7 +1513,7 @@
               </div>
               <div class="plan-desc">${linkifySupportHtml(p.description_note, supportHandle)}</div>
             </div>
-            <button class="btn ${p.is_maintenance ? 'btn-ghost' : 'btn-primary'}" style="width:100%;" onclick="clickBuyPlan('${p.id}')" ${!p.is_maintenance && p.available_stock <= 0 ? 'disabled' : ''}>
+            <button class="btn ${p.is_maintenance ? 'btn-ghost' : (isSpotlight ? 'btn-gemini-hot' : 'btn-primary')}" style="width:100%;" onclick="clickBuyPlan('${p.id}')" ${!p.is_maintenance && p.available_stock <= 0 ? 'disabled' : ''}>
               ${btnLabel}
             </button>
           </div>
@@ -1385,6 +1521,8 @@
       });
 
       const instantCards = visiblePartners.map(p => {
+        const isGemini = inferBrandKey(p.name) === "gemini" || inferBrandKey(p.category_name || "") === "gemini";
+        const isSpotlight = isGemini && !p.is_maintenance && p.stock > 0;
         const badge = p.is_maintenance
           ? '<span class="badge badge-warn"><i class="bx bx-wrench"></i> Đang bảo trì</span>'
           : (p.stock > 0
@@ -1393,7 +1531,7 @@
         const btnLabel = p.is_maintenance
           ? '<i class="bx bx-wrench"></i> Đang bảo trì'
           : (p.stock > 0
-            ? '<i class="bx bx-cart-add"></i> Mua ngay'
+            ? (isGemini ? '<i class="bx bxs-bolt"></i> Chọn mua Gemini Pro' : '<i class="bx bx-cart-add"></i> Mua ngay')
             : '<i class="bx bx-x-circle"></i> Tạm hết hàng');
         const srvTag = srvLabelMap[p.server_number] || `Server ${p.server_number}`;
         const fm = p.form_mode || "none";
@@ -1407,8 +1545,9 @@
               ? `<span><i class="bx bx-edit"></i> Cần điền thông tin${suffix}</span>`
               : '<span><i class="bx bx-bolt-circle"></i> Mua ngay không cần form</span>'));
         return `
-          <div class="plan-card">
+          <div class="plan-card ${isSpotlight ? 'gemini-featured' : ''}">
             <div>
+              ${isSpotlight ? '<div class="gemini-ribbon"><i class="bx bxs-star"></i> BÁN CHẠY • NỔI BẬT</div>' : ''}
               <div class="plan-top">
                 <div class="plan-name-wrap">
                   ${renderBrandBadge(p.name, p.category_name, p.emoji || p.category_emoji, 28)}
@@ -1426,7 +1565,7 @@
               </div>
               <div class="plan-desc">${linkifySupportHtml(p.description || "Xử lý nhanh chóng & bảo mật 24/7.", supportHandle)}</div>
             </div>
-            <button class="btn ${p.is_maintenance ? 'btn-ghost' : 'btn-primary'}" style="width:100%;" onclick="clickBuyPartnerProduct('${p.id}')" ${!p.is_maintenance && p.stock <= 0 ? 'disabled' : ''}>
+            <button class="btn ${p.is_maintenance ? 'btn-ghost' : (isSpotlight ? 'btn-gemini-hot' : 'btn-primary')}" style="width:100%;" onclick="clickBuyPartnerProduct('${p.id}')" ${!p.is_maintenance && p.stock <= 0 ? 'disabled' : ''}>
               ${btnLabel}
             </button>
           </div>

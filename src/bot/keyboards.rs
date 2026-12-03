@@ -82,6 +82,13 @@ pub fn server1_plans_keyboard(plans: &[GeminiPlan]) -> InlineKeyboardMarkup {
                 format!("{icon} {} (Bảo trì) — {}đ", p.name, format_vnd(p.price_vnd))
             } else if p.available_stock <= 0 {
                 format!("{icon} {} — {}đ (Hết hàng)", p.name, format_vnd(p.price_vnd))
+            } else if crate::services::partner_shop_service::is_gemini_brand(&p.name) {
+                format!(
+                    "✨{icon} {} 🔥 — {}đ [Còn {}]",
+                    p.name,
+                    format_vnd(p.price_vnd),
+                    p.available_stock
+                )
             } else {
                 format!(
                     "{icon} {} — {}đ [Còn {}]",
@@ -101,16 +108,29 @@ pub fn server1_plans_keyboard(plans: &[GeminiPlan]) -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(rows)
 }
 
-/// 3-column Inline Keyboard Category Grid for Server 2 / Server 3.
+/// 3-column Inline Keyboard Category Grid for Server 2 / Server 3 (spotlight Gemini Pro full-width at top).
 pub fn partner_categories_grid_keyboard(
     provider_short: &str,
     categories: &[(String, String)],
 ) -> InlineKeyboardMarkup {
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
-    for chunk in categories.chunks(3) {
+    let mut others: Vec<(usize, &String, &String)> = Vec::new();
+
+    for (idx, (emoji, cat_name)) in categories.iter().enumerate() {
+        if crate::services::partner_shop_service::is_gemini_brand(cat_name) {
+            let icon = if emoji.is_empty() { "♊" } else { emoji.as_str() };
+            rows.push(vec![InlineKeyboardButton::callback(
+                format!("✨🔥 {icon} {cat_name} — BÁN CHẠY 🔥✨"),
+                format!("pcat:{provider_short}:{idx}:0"),
+            )]);
+        } else {
+            others.push((idx, emoji, cat_name));
+        }
+    }
+
+    for chunk in others.chunks(3) {
         let mut row = Vec::with_capacity(chunk.len());
-        for (offset, (emoji, cat_name)) in chunk.iter().enumerate() {
-            let idx = rows.len() * 3 + offset;
+        for (idx, emoji, cat_name) in chunk {
             let icon = if emoji.is_empty() { "📦" } else { emoji.as_str() };
             let btn = InlineKeyboardButton::callback(
                 format!("{icon} {cat_name}"),
@@ -156,10 +176,22 @@ pub fn partner_category_products_keyboard(
                     Some(&p.emoji),
                 )
             };
+            let is_gem = crate::services::partner_shop_service::is_gemini_brand(&p.name)
+                || p.category_name
+                    .as_deref()
+                    .map(crate::services::partner_shop_service::is_gemini_brand)
+                    .unwrap_or(false);
             let label = if p.is_maintenance {
                 format!("{icon} {} (Bảo trì) — {}đ", p.name, format_vnd(p.sell_price_vnd))
             } else if p.stock <= 0 {
                 format!("{icon} {} — {}đ (Hết hàng)", p.name, format_vnd(p.sell_price_vnd))
+            } else if is_gem {
+                format!(
+                    "✨{icon} {} 🔥 — {}đ [Còn {}]",
+                    p.name,
+                    format_vnd(p.sell_price_vnd),
+                    p.stock
+                )
             } else {
                 format!(
                     "{icon} {} — {}đ [Còn {}]",
@@ -225,6 +257,13 @@ pub fn unified_products_keyboard(
                 format!("{icon} {} (Bảo trì) — {}đ", p.name, format_vnd(p.price_vnd))
             } else if p.available_stock <= 0 {
                 format!("{icon} {} — {}đ (Hết hàng)", p.name, format_vnd(p.price_vnd))
+            } else if crate::services::partner_shop_service::is_gemini_brand(&p.name) {
+                format!(
+                    "✨{icon} {} 🔥 — {}đ [Còn {}]",
+                    p.name,
+                    format_vnd(p.price_vnd),
+                    p.available_stock
+                )
             } else {
                 format!("{icon} {} — {}đ [Còn {}]", p.name, format_vnd(p.price_vnd), p.available_stock)
             };
@@ -244,10 +283,17 @@ pub fn unified_products_keyboard(
                 Some(&p.emoji),
             )
         };
+        let is_gem = crate::services::partner_shop_service::is_gemini_brand(&p.name)
+            || p.category_name
+                .as_deref()
+                .map(crate::services::partner_shop_service::is_gemini_brand)
+                .unwrap_or(false);
         let label = if p.is_maintenance {
             format!("{icon} {} (Bảo trì) — {}đ", p.name, format_vnd(p.sell_price_vnd))
         } else if p.stock <= 0 {
             format!("{icon} {} — {}đ (Hết hàng)", p.name, format_vnd(p.sell_price_vnd))
+        } else if is_gem {
+            format!("✨{icon} {} 🔥 — {}đ [Còn {}]", p.name, format_vnd(p.sell_price_vnd), p.stock)
         } else {
             format!("{icon} {} — {}đ [Còn {}]", p.name, format_vnd(p.sell_price_vnd), p.stock)
         };
@@ -450,6 +496,11 @@ pub fn partner_shop_list_keyboard(products: &[PartnerProduct]) -> InlineKeyboard
                     Some(&p.emoji),
                 )
             };
+            let is_gem = crate::services::partner_shop_service::is_gemini_brand(&p.name)
+                || p.category_name
+                    .as_deref()
+                    .map(crate::services::partner_shop_service::is_gemini_brand)
+                    .unwrap_or(false);
             let status_tag = if p.is_maintenance {
                 " (Bảo trì)".to_string()
             } else if p.stock <= 0 {
@@ -457,8 +508,13 @@ pub fn partner_shop_list_keyboard(products: &[PartnerProduct]) -> InlineKeyboard
             } else {
                 format!(" [Còn {}]", p.stock)
             };
+            let label = if !p.is_maintenance && p.stock > 0 && is_gem {
+                format!("✨{icon} {} 🔥 — {}đ{status_tag}", p.name, format_vnd(p.sell_price_vnd))
+            } else {
+                format!("{icon} {} — {}đ{status_tag}", p.name, format_vnd(p.sell_price_vnd))
+            };
             vec![InlineKeyboardButton::callback(
-                format!("{icon} {} — {}đ{status_tag}", p.name, format_vnd(p.sell_price_vnd)),
+                label,
                 format!("pprod:{}", p.id),
             )]
         })

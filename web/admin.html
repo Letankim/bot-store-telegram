@@ -83,6 +83,25 @@
       color: #1f2937;
       font-size: 14px;
     }
+    @keyframes admGeminiRun {
+      0% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+      100% { background-position: 0% 50%; }
+    }
+    .gemini-hot-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #ffffff;
+      background: linear-gradient(110deg, #0ea5e9, #3b82f6, #8b5cf6, #ec4899, #0ea5e9);
+      background-size: 240% 240%;
+      animation: admGeminiRun 3s linear infinite;
+      box-shadow: 0 2px 8px rgba(59, 130, 246, 0.3);
+    }
   </style>
 </head>
 <body>
@@ -1535,7 +1554,10 @@
             <Space align="start" size={10}>
               <BrandBadge name={p.name} emoji="♊" size={26} />
               <div>
-                <Text strong>{p.name}</Text>
+                <Space size={6} wrap>
+                  <Text strong>{p.name}</Text>
+                  {inferBrandKey(p.name) === "gemini" && <span className="gemini-hot-pill">✨ Nổi bật</span>}
+                </Space>
                 <div style={{ fontSize: 12, opacity: 0.65 }}>{p.code} • {p.duration_months} tháng</div>
               </div>
             </Space>
@@ -1596,29 +1618,35 @@
         {
           title: "Sản phẩm & Cấu hình Form",
           key: "name",
-          render: (_, p) => (
-            <Space align="start" size={10}>
-              <BrandBadge name={p.name} category={p.category_name} emoji={p.emoji || p.category_emoji} size={26} />
-              <div>
-                <Text strong>{p.name}</Text>
-                <div style={{ marginTop: 4 }}>
-                  <Space wrap size={4}>
-                    {p.is_manual && <Tag color="purple">Tự thêm</Tag>}
-                    <Tag>{p.category_emoji ? `${p.category_emoji} ` : ""}{p.category_name || p.product_type}</Tag>
-                    <Tag color={p.form_mode === "none" ? "default" : "blue"}>{formModeLabel(p.form_mode)}</Tag>
-                    {p.form_mode !== "none" && (
-                      <Tag color={p.form_timing === "after_buy" ? "purple" : "geekblue"}>
-                        {formTimingLabel(p.form_timing)}
-                      </Tag>
-                    )}
-                    {(p.delivery_image_url || p.delivery_info_note) && (
-                      <Tag color="green" icon={ic("PictureOutlined")}>Format riêng</Tag>
-                    )}
+          render: (_, p) => {
+            const isGemini = inferBrandKey(p.name) === "gemini" || inferBrandKey(p.category_name || "") === "gemini";
+            return (
+              <Space align="start" size={10}>
+                <BrandBadge name={p.name} category={p.category_name} emoji={p.emoji || p.category_emoji} size={26} />
+                <div>
+                  <Space size={6} wrap>
+                    <Text strong>{p.name}</Text>
+                    {isGemini && <span className="gemini-hot-pill">✨ Nổi bật</span>}
                   </Space>
+                  <div style={{ marginTop: 4 }}>
+                    <Space wrap size={4}>
+                      {p.is_manual && <Tag color="purple">Tự thêm</Tag>}
+                      <Tag>{p.category_emoji ? `${p.category_emoji} ` : ""}{p.category_name || p.product_type}</Tag>
+                      <Tag color={p.form_mode === "none" ? "default" : "blue"}>{formModeLabel(p.form_mode)}</Tag>
+                      {p.form_mode !== "none" && (
+                        <Tag color={p.form_timing === "after_buy" ? "purple" : "geekblue"}>
+                          {formTimingLabel(p.form_timing)}
+                        </Tag>
+                      )}
+                      {(p.delivery_image_url || p.delivery_info_note) && (
+                        <Tag color="green" icon={ic("PictureOutlined")}>Format riêng</Tag>
+                      )}
+                    </Space>
+                  </div>
                 </div>
-              </div>
-            </Space>
-          )
+              </Space>
+            );
+          }
         },
         { title: "Giá gốc", dataIndex: "partner_price_vnd", width: 110, render: (v) => fmtVnd(v) },
         { title: "Lời", key: "profit", width: 105, render: (_, p) => <Text style={{ color: "#d97706", fontWeight: 600 }}>+{fmtVnd(p.sell_price_vnd - p.partner_price_vnd)}</Text> },

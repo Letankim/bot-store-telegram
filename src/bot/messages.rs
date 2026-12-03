@@ -523,9 +523,17 @@ pub fn gemini_plan_card(plan: &GeminiPlan, guide_url: &str, support_handle: &str
     };
 
     let icon = crate::services::partner_shop_service::resolve_product_emoji(&plan.name, None, None);
+    let hot_banner = if !plan.is_maintenance
+        && plan.available_stock > 0
+        && crate::services::partner_shop_service::is_gemini_brand(&plan.name)
+    {
+        "✨🔥 <b>SẢN PHẨM NỔI BẬT — BÁN CHẠY NHẤT</b> 🔥✨\n"
+    } else {
+        ""
+    };
 
     format!(
-        "{icon} <b>{}</b>\n\
+        "{hot_banner}{icon} <b>{}</b>\n\
          {}{}💸 Giá: <b>{} đ</b>\n\
          📦 Tồn kho: <b>{} tài khoản</b>\n\
          📊 Đã bán: <b>{} tài khoản</b>\n\n\
@@ -660,6 +668,19 @@ pub fn partner_product_card(product: &PartnerProduct, support_handle: &str) -> S
         product.category_name.as_deref(),
         Some(&product.emoji),
     );
+    let is_gem = !product.is_maintenance
+        && product.stock > 0
+        && (crate::services::partner_shop_service::is_gemini_brand(&product.name)
+            || product
+                .category_name
+                .as_deref()
+                .map(crate::services::partner_shop_service::is_gemini_brand)
+                .unwrap_or(false));
+    let hot_banner = if is_gem {
+        "✨🔥 <b>SẢN PHẨM NỔI BẬT — BÁN CHẠY NHẤT</b> 🔥✨\n"
+    } else {
+        ""
+    };
     let maint_line = if product.is_maintenance {
         "🔧 Trạng thái: <b>Đang bảo trì</b>\n"
     } else {
@@ -717,7 +738,7 @@ pub fn partner_product_card(product: &PartnerProduct, support_handle: &str) -> S
     };
 
     format!(
-        "{icon} <b>{}</b>\n\
+        "{hot_banner}{icon} <b>{}</b>\n\
          {cat_line}{maint_line}🏷️ Loại: <b>{type_label}</b>\n\
          {form_req_line}💸 Giá bán: <b>{} đ</b>\n\
          📦 Tồn kho: <b>{} sản phẩm</b>\n\

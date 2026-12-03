@@ -118,11 +118,20 @@ fn is_generic_or_outdated_emoji(e: &str) -> bool {
     matches!(e.trim(), "" | "📦" | "🛍️" | "🔹" | "💎" | "🌑" | "🔥")
 }
 
+/// True when a category or product belongs to Gemini / Google AI Pro spotlight family.
+pub fn is_gemini_brand(text: &str) -> bool {
+    let up = text.to_uppercase();
+    up.contains("GEMINI")
+        || up.contains("GG PRO")
+        || up.contains("GOOGLE AI")
+        || up.contains("GOOGLE ONE")
+}
+
 /// Infer the canonical brand emoji from a product or category name.
 /// Specific brand names ALWAYS take precedence over generic words like CDK/KEY/TOKEN.
 pub fn infer_brand_emoji(text: &str) -> Option<&'static str> {
     let up = text.to_uppercase();
-    if up.contains("GEMINI") || up.contains("GG PRO") || up.contains("GOOGLE AI") || up.contains("GOOGLE ONE") {
+    if is_gemini_brand(&up) {
         Some("♊")
     } else if up.contains("CHATGPT")
         || up.contains("OPENAI")
@@ -2463,6 +2472,12 @@ mod tests {
 
     #[test]
     fn test_brand_emoji_resolution_accuracy() {
+        // Brand spotlight helper
+        assert!(is_gemini_brand("CDK Gemini Pro Xiaomi 3 tháng (NW)"));
+        assert!(is_gemini_brand("GG Pro 12 tháng"));
+        assert!(is_gemini_brand("Google One AI Premium"));
+        assert!(!is_gemini_brand("ChatGPT Plus 1M"));
+
         // Specific brands beat generic CDK / KEY / TOKEN tokens
         assert_eq!(infer_brand_emoji("CDK Gemini Pro Xiaomi 3 tháng (NW)"), Some("♊"));
         assert_eq!(infer_brand_emoji("Gemini Pro Chính Chủ 6 Tháng"), Some("♊"));
