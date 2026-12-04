@@ -480,6 +480,84 @@ pub async fn send_formatted_delivery_with_admin_copy(
     }
 }
 
+/// Format an arbitrary direct message (optional title + body) into Telegram-safe HTML
+/// with proper escaping and `@support` handle linkification.
+pub fn format_direct_message_html(
+    title: Option<&str>,
+    content: &str,
+    support_handle: &str,
+) -> String {
+    let clean_title = title.map(str::trim).filter(|s| !s.is_empty());
+    let clean_body = content.trim();
+    let body_html = if clean_body.is_empty() {
+        String::new()
+    } else {
+        messages::format_safe_telegram_html(clean_body, support_handle)
+    };
+
+    match clean_title {
+        Some(t) => {
+            let title_html = messages::format_safe_telegram_html(t, support_handle);
+            if body_html.is_empty() {
+                format!("<b>{title_html}</b>")
+            } else {
+                format!(
+                    "<b>{title_html}</b>\n\
+                     ────────────────────\n\n\
+                     {body_html}"
+                )
+            }
+        }
+        None => body_html,
+    }
+}
+
+/// Send a direct message (text and/or photo from `media_assets` or URL) to a specific Telegram chat.
+/// Respects Telegram's 1024-char photo caption limit and falls back gracefully if photo upload fails.
+pub async fn send_direct_telegram_message(
+    state: &SharedState,
+    chat_id: ChatId,
+    html_body: &str,
+    image_url: Option<&str>,
+) -> bool {
+    let img = image_url.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(url) = img {
+        if html_body.is_empty() {
+            return send_photo_helper(state, chat_id, url, None).await;
+        }
+        if html_body.chars().count() <= 950 {
+            if send_photo_helper(state, chat_id, url, Some(html_body)).await {
+                return true;
+            }
+            return state
+                .bot
+                .send_message(chat_id, html_body.to_string())
+                .parse_mode(ParseMode::Html)
+                .await
+                .is_ok();
+        }
+        let photo_ok = send_photo_helper(state, chat_id, url, None).await;
+        let text_ok = state
+            .bot
+            .send_message(chat_id, html_body.to_string())
+            .parse_mode(ParseMode::Html)
+            .await
+            .is_ok();
+        return text_ok || photo_ok;
+    }
+
+    if html_body.is_empty() {
+        return false;
+    }
+
+    state
+        .bot
+        .send_message(chat_id, html_body.to_string())
+        .parse_mode(ParseMode::Html)
+        .await
+        .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,5 +640,24 @@ mod tests {
             true,
         );
         assert!(self_hdr.contains("trùng với Admin nên tin nhắn thực tế đã hiển thị ngay phía trên"));
+    }
+
+    #[test]
+    fn test_format_direct_message_html_escapes_and_linkifies() {
+        let with_title = format_direct_message_html(
+            Some("Thông báo <đặc biệt>"),
+            "Chào bạn, đơn của bạn cần check @other_bot.\nLiên hệ @kim12ad nhé!",
+            "@kim12ad",
+        );
+        assert!(with_title.contains("<b>Thông báo &lt;đặc biệt&gt;</b>"));
+        assert!(with_title.contains("<a href=\"https://t.me/kim12ad\">@kim12ad</a>"));
+        assert!(!with_title.contains("other_bot"));
+
+        let no_title = format_direct_message_html(None, "Nội dung riêng tư <OK>", "@kim12ad");
+        assert!(!no_title.contains("<b>"));
+        assert!(no_title.contains("Nội dung riêng tư &lt;OK&gt;"));
+
+        let title_only = format_direct_message_html(Some("Gửi ảnh"), "   ", "@kim12ad");
+        assert_eq!(title_only, "<b>Gửi ảnh</b>");
     }
 }

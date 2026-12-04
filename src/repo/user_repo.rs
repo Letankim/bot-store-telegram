@@ -263,6 +263,22 @@ pub async fn find_by_telegram_id(pool: &PgPool, telegram_id: i64) -> Result<Opti
     Ok(user)
 }
 
+pub async fn find_by_username(pool: &PgPool, username: &str) -> Result<Option<User>, AppError> {
+    let clean = username.trim().trim_start_matches('@');
+    if clean.is_empty() {
+        return Ok(None);
+    }
+    let user = sqlx::query_as::<_, User>(
+        "SELECT * FROM users
+         WHERE LOWER(username) = LOWER($1) AND telegram_id > 0
+         LIMIT 1",
+    )
+    .bind(clean)
+    .fetch_optional(pool)
+    .await?;
+    Ok(user)
+}
+
 pub async fn find_by_id(pool: &PgPool, user_id: Uuid) -> Result<Option<User>, AppError> {
     let user = sqlx::query_as::<_, User>("SELECT * FROM users WHERE id = $1")
         .bind(user_id)

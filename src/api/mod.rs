@@ -29,6 +29,7 @@ pub fn build_router(state: SharedState) -> Router {
         .route("/plans/{plan_id}", put(admin::update_plan))
         .route("/delivery-defaults", put(admin::update_delivery_defaults))
         .route("/assets", post(admin::upload_media_asset))
+        .route("/direct-message", post(admin::send_direct_message))
         .route("/broadcast", post(admin::broadcast_announcement))
         .route("/wallets/{telegram_id}/credit", post(admin::manual_credit_wallet))
         .route("/users", get(admin::list_users))

@@ -1376,6 +1376,162 @@ pub async fn broadcast_announcement(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DirectMessageReq {
+    pub user_id: Option<Uuid>,
+    pub target: Option<String>,
+    pub title: Option<String>,
+    pub content: String,
+    pub image_url: Option<String>,
+    pub mirror_to_admin: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DirectMessageRes {
+    pub telegram_id: i64,
+    pub recipient_name: String,
+    pub sent: bool,
+    pub mirrored_to_admin: bool,
+}
+
+/// Admin sends a private Telegram message (plus optional image) to a specific customer
+/// chosen by `user_id`, Telegram ID, or `@username`.
+pub async fn send_direct_message(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(payload): Json<DirectMessageReq>,
+) -> Result<ApiResponse<DirectMessageRes>, AppError> {
+    let clean_content = payload.content.trim();
+    let img_opt = payload
+        .image_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if clean_content.is_empty() && img_opt.is_none() {
+        return Err(AppError::Validation(
+            "Vui lòng nhập nội dung tin nhắn hoặc chọn ảnh đính kèm.".to_string(),
+        ));
+    }
+
+    let (target_tg_id, recipient_name) = if let Some(uid) = payload.user_id {
+        let user = user_repo::find_by_id(&state.pool, uid)
+            .await?
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy khách hàng này.".to_string()))?;
+        if user.telegram_id <= 0 {
+            return Err(AppError::Validation(
+                "Khách hàng này đăng ký qua Web và chưa liên kết Telegram nên không thể gửi tin nhắn Telegram.".to_string(),
+            ));
+        }
+        (user.telegram_id, user.full_name)
+    } else {
+        let raw_target = payload
+            .target
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::Validation(
+                    "Vui lòng chọn người nhận hoặc nhập Telegram ID / @username.".to_string(),
+                )
+            })?;
+
+        if let Ok(parsed_id) = raw_target.parse::<i64>() {
+            if parsed_id <= 0 {
+                return Err(AppError::Validation(
+                    "Telegram ID phải là số nguyên dương (tài khoản Web chưa có Telegram).".to_string(),
+                ));
+            }
+            let found = user_repo::find_by_telegram_id(&state.pool, parsed_id).await?;
+            let label = found
+                .map(|u| u.full_name)
+                .unwrap_or_else(|| format!("Telegram ID {parsed_id}"));
+            (parsed_id, label)
+        } else {
+            let clean_uname = raw_target.trim_start_matches('@');
+            let user = user_repo::find_by_username(&state.pool, clean_uname)
+                .await?
+                .ok_or_else(|| {
+                    AppError::NotFound(format!(
+                        "Không tìm thấy người dùng Telegram '@{clean_uname}' trong hệ thống."
+                    ))
+                })?;
+            (user.telegram_id, user.full_name)
+        }
+    };
+
+    let settings = settings_repo::get_settings(&state.pool).await.ok();
+    let support_handle = settings
+        .as_ref()
+        .map(|s| s.support_handle.as_str())
+        .unwrap_or(state.config.support_handle.as_str());
+
+    let html_body = crate::services::delivery_service::format_direct_message_html(
+        payload.title.as_deref(),
+        clean_content,
+        support_handle,
+    );
+
+    let sent = crate::services::delivery_service::send_direct_telegram_message(
+        &state,
+        ChatId(target_tg_id),
+        &html_body,
+        img_opt,
+    )
+    .await;
+
+    if !sent {
+        return Err(AppError::Validation(
+            "Không gửi được tin nhắn tới người dùng này (khách có thể chưa bấm /start hoặc đã chặn bot).".to_string(),
+        ));
+    }
+
+    let mut mirrored_to_admin = false;
+    if payload.mirror_to_admin.unwrap_or(true) {
+        if let Some(admin_id) = state.config.admin_telegram_id {
+            if admin_id != target_tg_id {
+                let header = format!(
+                    "💬 <b>[ADMIN] ĐÃ GỬI TIN NHẮN RIÊNG</b>\n\
+                     • Người nhận: <b>{}</b> (TG ID: <code>{}</code>)\n\n\
+                     👇 <i>Nội dung đã gửi:</i>",
+                    escape_html(&recipient_name),
+                    target_tg_id,
+                );
+                let h_ok = state
+                    .bot
+                    .send_message(ChatId(admin_id), header)
+                    .parse_mode(ParseMode::Html)
+                    .await
+                    .is_ok();
+                let b_ok = crate::services::delivery_service::send_direct_telegram_message(
+                    &state,
+                    ChatId(admin_id),
+                    &html_body,
+                    img_opt,
+                )
+                .await;
+                mirrored_to_admin = h_ok && b_ok;
+            } else {
+                mirrored_to_admin = true;
+            }
+        }
+    }
+
+    Ok(ApiResponse::ok(
+        DirectMessageRes {
+            telegram_id: target_tg_id,
+            recipient_name: recipient_name.clone(),
+            sent: true,
+            mirrored_to_admin,
+        },
+        format!(
+            "Đã gửi tin nhắn riêng tới {} (ID: {})!",
+            recipient_name, target_tg_id
+        ),
+        ctx.request_id,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ManualCreditReq {
     pub amount_vnd: i64,
     pub description: Option<String>,

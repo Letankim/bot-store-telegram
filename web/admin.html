@@ -622,9 +622,10 @@
       const [completeModal, setCompleteModal] = useState({ open: false, kind: "s1", order: null, saving: false, state: {} });
       const [refundModal, setRefundModal] = useState({ open: false, kind: "s1", order: null, reason: "", saving: false });
       const [walletModal, setWalletModal] = useState({ open: false, user: null, delta: 50000, desc: "", saving: false });
+      const [dmModal, setDmModal] = useState({ open: false, user: null, title: "", content: "", image_url: "", mirror_to_admin: true, sending: false });
       const [txDrawer, setTxDrawer] = useState({ open: false, user: null, loading: false, items: [] });
 
-      // Controlled forms states for Settings / Delivery Defaults / Broadcast / Server Visibility
+      // Controlled forms states for Settings / Delivery Defaults / Broadcast / DM / Server Visibility
       const [sysForm, setSysForm] = useState({});
       const [srvVisForm, setSrvVisForm] = useState({ server1_visible: true, server1_label: "Server 1", server2_visible: true, server2_label: "Server 2", server3_visible: true, server3_label: "Server 3" });
       const [s2Form, setS2Form] = useState({});
@@ -633,6 +634,9 @@
       const [ingestText, setIngestText] = useState("");
       const [ingestNotify, setIngestNotify] = useState(true);
       const [broadcastForm, setBroadcastForm] = useState({ title: "", content: "" });
+      const [dmForm, setDmForm] = useState({ user_id: null, target: "", title: "", content: "", image_url: "", mirror_to_admin: true, sending: false });
+      const [dmUserOptions, setDmUserOptions] = useState([]);
+      const [dmSearching, setDmSearching] = useState(false);
       const [quickCredit, setQuickCredit] = useState({ tgId: "", amount: 40000, desc: "Admin hỗ trợ cộng tiền" });
 
       const toggleTheme = () => {
@@ -768,16 +772,27 @@
         if (json.success) setBotStatus(json.data);
       }, []);
 
+      const toDmOption = (u) => ({
+        value: u.id,
+        label: `${u.full_name}${u.username ? " (@" + u.username + ")" : ""} — ID: ${u.telegram_id}`
+      });
+
       const loadUsers = useCallback(async (page = 1, q = userSearch) => {
         setUsersLoading(true);
         const json = await apiFetch(`/api/v1/admin/users?page=${page}&per_page=15&search=${encodeURIComponent(q || "")}`);
         setUsersLoading(false);
         if (json.success) {
+          const list = json.data.users || [];
           setUsersData({
             summary: json.data.summary,
-            users: json.data.users || [],
-            total: Number(json.meta?.pagination?.total_items ?? (json.data.users || []).length),
+            users: list,
+            total: Number(json.meta?.pagination?.total_items ?? list.length),
             page: Number(json.meta?.pagination?.page ?? page)
+          });
+          setDmUserOptions((prev) => {
+            const merged = new Map(prev.map((o) => [o.value, o]));
+            list.filter((u) => u.telegram_id > 0).forEach((u) => merged.set(u.id, toDmOption(u)));
+            return Array.from(merged.values());
           });
         }
       }, [userSearch]);
@@ -1323,6 +1338,77 @@
         if (json.success) setBroadcastForm({ title: "", content: "" });
       };
 
+      const searchDmUsers = async (q) => {
+        setDmSearching(true);
+        const json = await apiFetch(`/api/v1/admin/users?page=1&per_page=30&search=${encodeURIComponent((q || "").trim())}`);
+        setDmSearching(false);
+        if (json.success) {
+          const tgUsers = (json.data.users || []).filter((u) => u.telegram_id > 0);
+          setDmUserOptions((prev) => {
+            const merged = new Map(prev.map((o) => [o.value, o]));
+            tgUsers.forEach((u) => merged.set(u.id, toDmOption(u)));
+            return Array.from(merged.values());
+          });
+        }
+      };
+
+      const dispatchDirectMessage = async ({ user_id, target, title, content, image_url, mirror_to_admin }) => {
+        if (!user_id && !String(target || "").trim()) {
+          message.warning("Vui lòng chọn khách hàng hoặc nhập Telegram ID / @username!");
+          return null;
+        }
+        if (!String(content || "").trim() && !String(image_url || "").trim()) {
+          message.warning("Vui lòng nhập nội dung tin nhắn hoặc chọn ảnh đính kèm!");
+          return null;
+        }
+        const json = await apiFetch("/api/v1/admin/direct-message", {
+          method: "POST",
+          body: JSON.stringify({
+            user_id: user_id || null,
+            target: user_id ? null : (String(target || "").trim() || null),
+            title: String(title || "").trim() || null,
+            content: String(content || "").trim(),
+            image_url: String(image_url || "").trim() || null,
+            mirror_to_admin: mirror_to_admin !== false
+          })
+        });
+        json.success ? message.success(json.message) : message.error(json.message);
+        return json;
+      };
+
+      const sendDirectMessageFromPane = async () => {
+        setDmForm((p) => ({ ...p, sending: true }));
+        const json = await dispatchDirectMessage(dmForm);
+        setDmForm((p) => ({
+          ...p,
+          sending: false,
+          ...(json?.success ? { title: "", content: "", image_url: "" } : {})
+        }));
+      };
+
+      const openDmModal = (u) => {
+        if (!u || u.telegram_id <= 0) {
+          return message.warning("Khách hàng này đăng ký qua Web và chưa liên kết Telegram!");
+        }
+        setDmModal({ open: true, user: u, title: "", content: "", image_url: "", mirror_to_admin: true, sending: false });
+      };
+
+      const submitDmModal = async () => {
+        if (!dmModal.user) return;
+        setDmModal((p) => ({ ...p, sending: true }));
+        const json = await dispatchDirectMessage({
+          user_id: dmModal.user.id,
+          title: dmModal.title,
+          content: dmModal.content,
+          image_url: dmModal.image_url,
+          mirror_to_admin: dmModal.mirror_to_admin
+        });
+        setDmModal((p) => ({ ...p, sending: false }));
+        if (json?.success) {
+          setDmModal({ open: false, user: null, title: "", content: "", image_url: "", mirror_to_admin: true, sending: false });
+        }
+      };
+
       // Derived lists
       const ppCategories = useMemo(
         () => Array.from(new Set(partnerProducts.map((p) => p.category_name).filter(Boolean))).sort(),
@@ -1360,7 +1446,7 @@
         { key: "delivery", icon: ic("FormatPainterOutlined"), label: "Format trả hàng & Ảnh" },
         { key: "users", icon: ic("TeamOutlined"), label: "Khách hàng & Ví" },
         { key: "settings", icon: ic("SettingOutlined"), label: "Cấu hình & Kết nối Bot" },
-        { key: "broadcast", icon: ic("NotificationOutlined"), label: "Thông báo hàng loạt" }
+        { key: "broadcast", icon: ic("NotificationOutlined"), label: "Nhắn tin & Thông báo" }
       ];
 
       // Table columns
@@ -1707,9 +1793,16 @@
         {
           title: "Thao tác",
           key: "act",
-          width: 245,
+          width: 325,
           render: (_, u) => (
             <Space wrap size={6}>
+              {u.telegram_id > 0 ? (
+                <Button size="small" icon={ic("MessageOutlined")} onClick={() => openDmModal(u)}>Nhắn tin</Button>
+              ) : (
+                <Tooltip title="Khách Web chưa liên kết Telegram">
+                  <Button size="small" disabled icon={ic("MessageOutlined")}>Web</Button>
+                </Tooltip>
+              )}
               <Button size="small" type="primary" icon={ic("WalletOutlined")} onClick={() => setWalletModal({ open: true, user: u, delta: 50000, desc: "Admin điều chỉnh số dư ví", saving: false })}>
                 +/- Ví
               </Button>
@@ -2371,35 +2464,151 @@
                   </Space>
                 )}
 
-                {/* PANE 7: BROADCAST */}
+                {/* PANE 7: DIRECT MESSAGE & BROADCAST */}
                 {activeNav === "broadcast" && (
-                  <Card title="Gửi thông báo hàng loạt tới khách hàng Telegram">
-                    <Row gutter={[16, 16]}>
-                      <Col xs={24} lg={14}>
-                        <Space direction="vertical" size={12} style={{ width: "100%" }}>
-                          <div>
-                            <div style={{ marginBottom: 6, fontWeight: 600 }}>Tiêu đề thông báo</div>
-                            <Input value={broadcastForm.title} onChange={(e) => setBroadcastForm({ ...broadcastForm, title: e.target.value })} placeholder="VD: 🔧 Bảo trì hệ thống hoặc 🔥 Khuyến mãi mới" />
-                          </div>
-                          <div>
-                            <div style={{ marginBottom: 6, fontWeight: 600 }}>Nội dung chi tiết</div>
-                            <Input.TextArea rows={6} value={broadcastForm.content} onChange={(e) => setBroadcastForm({ ...broadcastForm, content: e.target.value })} placeholder="Nhập nội dung gửi tới tất cả khách..." />
-                          </div>
-                          <Popconfirm title="Xác nhận gửi thông báo tới toàn bộ khách Telegram hoạt động?" onConfirm={sendBroadcast}>
-                            <Button type="primary" icon={ic("SendOutlined")}>Gửi thông báo hàng loạt</Button>
-                          </Popconfirm>
-                        </Space>
-                      </Col>
-                      <Col xs={24} lg={10}>
-                        <div className={`tg-wall ${darkMode ? "dark" : ""}`}>
-                          <div className="tg-bubble">
-                            <strong>{broadcastForm.title || "Tiêu đề thông báo"}</strong>
-                            {"\n══════════════════════════\n\n"}
-                            {broadcastForm.content || "Nội dung thông báo sẽ hiển thị tại đây..."}
-                          </div>
-                        </div>
-                      </Col>
-                    </Row>
+                  <Card title="Nhắn tin riêng &amp; Thông báo Telegram">
+                    <Tabs
+                      defaultActiveKey="direct"
+                      items={[
+                        {
+                          key: "direct",
+                          label: <span>{ic("MessageOutlined")} Nhắn tin riêng (1 người)</span>,
+                          children: (
+                            <Row gutter={[16, 16]}>
+                              <Col xs={24} lg={14}>
+                                <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                                  <Alert
+                                    type="info"
+                                    showIcon
+                                    message="Chỉ gửi riêng tới 1 khách hàng được chọn (không gửi hàng loạt)."
+                                  />
+                                  <Row gutter={[10, 10]}>
+                                    <Col xs={24} md={14}>
+                                      <div style={{ marginBottom: 6, fontWeight: 600 }}>Chọn khách hàng trong hệ thống</div>
+                                      <Select
+                                        showSearch
+                                        allowClear
+                                        style={{ width: "100%" }}
+                                        placeholder="Gõ tên, @username hoặc Telegram ID để tìm..."
+                                        filterOption={false}
+                                        loading={dmSearching}
+                                        onFocus={() => { if (!dmUserOptions.length) searchDmUsers(""); }}
+                                        onSearch={searchDmUsers}
+                                        value={dmForm.user_id || undefined}
+                                        onChange={(val) => setDmForm((p) => ({ ...p, user_id: val || null, target: val ? "" : p.target }))}
+                                        options={dmUserOptions}
+                                      />
+                                    </Col>
+                                    <Col xs={24} md={10}>
+                                      <div style={{ marginBottom: 6, fontWeight: 600 }}>Hoặc nhập Telegram ID / @username</div>
+                                      <Input
+                                        value={dmForm.target}
+                                        onChange={(e) => setDmForm((p) => ({ ...p, target: e.target.value, user_id: null }))}
+                                        placeholder="VD: 123456789 hoặc @ten_user"
+                                      />
+                                    </Col>
+                                  </Row>
+                                  <div>
+                                    <div style={{ marginBottom: 6, fontWeight: 600 }}>Tiêu đề (tùy chọn)</div>
+                                    <Input
+                                      value={dmForm.title}
+                                      onChange={(e) => setDmForm((p) => ({ ...p, title: e.target.value }))}
+                                      placeholder="VD: 💬 Hỗ trợ đơn hàng hoặc 🔔 Lưu ý riêng cho bạn"
+                                    />
+                                  </div>
+                                  <div>
+                                    <div style={{ marginBottom: 6, fontWeight: 600 }}>Nội dung tin nhắn riêng *</div>
+                                    <Input.TextArea
+                                      rows={5}
+                                      value={dmForm.content}
+                                      onChange={(e) => setDmForm((p) => ({ ...p, content: e.target.value }))}
+                                      placeholder="Nhập nội dung cần nhắn riêng cho khách hàng..."
+                                    />
+                                  </div>
+                                  <div>
+                                    <div style={{ marginBottom: 6, fontWeight: 600 }}>Ảnh đính kèm (tùy chọn)</div>
+                                    <AssetImagePicker
+                                      value={dmForm.image_url}
+                                      onChange={(v) => setDmForm((p) => ({ ...p, image_url: v }))}
+                                    />
+                                  </div>
+                                  <Checkbox
+                                    checked={dmForm.mirror_to_admin !== false}
+                                    onChange={(e) => setDmForm((p) => ({ ...p, mirror_to_admin: e.target.checked }))}
+                                  >
+                                    Gửi kèm 1 bản sao về Telegram Admin (ADMIN_TELEGRAM_ID) để đối chiếu
+                                  </Checkbox>
+                                  <Button
+                                    type="primary"
+                                    loading={dmForm.sending}
+                                    icon={ic("SendOutlined")}
+                                    onClick={sendDirectMessageFromPane}
+                                  >
+                                    Gửi tin nhắn riêng ngay
+                                  </Button>
+                                </Space>
+                              </Col>
+                              <Col xs={24} lg={10}>
+                                <div className={`tg-wall ${darkMode ? "dark" : ""}`}>
+                                  <div style={{ fontSize: 12, color: "rgba(255,255,255,0.88)", marginBottom: 8, fontWeight: 600 }}>
+                                    Xem trước tin nhắn riêng sẽ gửi:
+                                  </div>
+                                  <div className="tg-bubble">
+                                    {dmForm.image_url?.trim() && (
+                                      <img
+                                        src={dmForm.image_url.trim()}
+                                        alt="DM Preview"
+                                        className="tg-photo"
+                                        onError={(e) => { e.currentTarget.style.display = "none"; }}
+                                      />
+                                    )}
+                                    {dmForm.title?.trim() && (
+                                      <>
+                                        <strong>{dmForm.title.trim()}</strong>
+                                        {"\n────────────────────\n\n"}
+                                      </>
+                                    )}
+                                    {dmForm.content?.trim() || "Nội dung tin nhắn riêng sẽ hiển thị tại đây..."}
+                                  </div>
+                                </div>
+                              </Col>
+                            </Row>
+                          )
+                        },
+                        {
+                          key: "all",
+                          label: <span>{ic("NotificationOutlined")} Thông báo hàng loạt (Tất cả)</span>,
+                          children: (
+                            <Row gutter={[16, 16]}>
+                              <Col xs={24} lg={14}>
+                                <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                                  <div>
+                                    <div style={{ marginBottom: 6, fontWeight: 600 }}>Tiêu đề thông báo</div>
+                                    <Input value={broadcastForm.title} onChange={(e) => setBroadcastForm({ ...broadcastForm, title: e.target.value })} placeholder="VD: 🔧 Bảo trì hệ thống hoặc 🔥 Khuyến mãi mới" />
+                                  </div>
+                                  <div>
+                                    <div style={{ marginBottom: 6, fontWeight: 600 }}>Nội dung chi tiết</div>
+                                    <Input.TextArea rows={6} value={broadcastForm.content} onChange={(e) => setBroadcastForm({ ...broadcastForm, content: e.target.value })} placeholder="Nhập nội dung gửi tới tất cả khách..." />
+                                  </div>
+                                  <Popconfirm title="Xác nhận gửi thông báo tới toàn bộ khách Telegram hoạt động?" onConfirm={sendBroadcast}>
+                                    <Button type="primary" danger icon={ic("SendOutlined")}>Gửi thông báo hàng loạt</Button>
+                                  </Popconfirm>
+                                </Space>
+                              </Col>
+                              <Col xs={24} lg={10}>
+                                <div className={`tg-wall ${darkMode ? "dark" : ""}`}>
+                                  <div className="tg-bubble">
+                                    <strong>{broadcastForm.title || "Tiêu đề thông báo"}</strong>
+                                    {"\n══════════════════════════\n\n"}
+                                    {broadcastForm.content || "Nội dung thông báo sẽ hiển thị tại đây..."}
+                                  </div>
+                                </div>
+                              </Col>
+                            </Row>
+                          )
+                        }
+                      ]}
+                    />
                   </Card>
                 )}
               </Content>
@@ -3071,6 +3280,86 @@
                   <Input value={walletModal.desc} onChange={(e) => setWalletModal((p) => ({ ...p, desc: e.target.value }))} />
                 </div>
               </Space>
+            )}
+          </Modal>
+
+          {/* USER DIRECT MESSAGE MODAL */}
+          <Modal
+            open={dmModal.open}
+            title={`Nhắn tin riêng — ${dmModal.user?.full_name || ""}`}
+            onCancel={() => setDmModal({ open: false, user: null, title: "", content: "", image_url: "", mirror_to_admin: true, sending: false })}
+            onOk={submitDmModal}
+            confirmLoading={dmModal.sending}
+            okText="Gửi tin nhắn Telegram"
+            cancelText="Hủy"
+            width={screens.md ? 760 : "95vw"}
+          >
+            {dmModal.user && (
+              <Row gutter={[16, 16]}>
+                <Col xs={24} md={13}>
+                  <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                    <Alert
+                      type="info"
+                      showIcon
+                      message={`Người nhận: ${dmModal.user.full_name} (TG ID: ${dmModal.user.telegram_id}${dmModal.user.username ? ` • @${dmModal.user.username}` : ""})`}
+                    />
+                    <div>
+                      <div style={{ marginBottom: 4, fontWeight: 600 }}>Tiêu đề (tùy chọn)</div>
+                      <Input
+                        value={dmModal.title}
+                        onChange={(e) => setDmModal((p) => ({ ...p, title: e.target.value }))}
+                        placeholder="VD: 💬 Phản hồi hỗ trợ từ Admin"
+                      />
+                    </div>
+                    <div>
+                      <div style={{ marginBottom: 4, fontWeight: 600 }}>Nội dung tin nhắn riêng *</div>
+                      <Input.TextArea
+                        rows={5}
+                        value={dmModal.content}
+                        onChange={(e) => setDmModal((p) => ({ ...p, content: e.target.value }))}
+                        placeholder="Nhập nội dung cần nhắn riêng cho khách hàng..."
+                      />
+                    </div>
+                    <div>
+                      <div style={{ marginBottom: 4, fontWeight: 600 }}>Ảnh đính kèm (tùy chọn)</div>
+                      <AssetImagePicker
+                        value={dmModal.image_url}
+                        onChange={(v) => setDmModal((p) => ({ ...p, image_url: v }))}
+                      />
+                    </div>
+                    <Checkbox
+                      checked={dmModal.mirror_to_admin !== false}
+                      onChange={(e) => setDmModal((p) => ({ ...p, mirror_to_admin: e.target.checked }))}
+                    >
+                      Gửi kèm bản sao về Telegram Admin để đối chiếu
+                    </Checkbox>
+                  </Space>
+                </Col>
+                <Col xs={24} md={11}>
+                  <div className={`tg-wall ${darkMode ? "dark" : ""}`}>
+                    <div style={{ fontSize: 12, color: "rgba(255,255,255,0.88)", marginBottom: 8, fontWeight: 600 }}>
+                      Xem trước tin nhắn:
+                    </div>
+                    <div className="tg-bubble">
+                      {dmModal.image_url?.trim() && (
+                        <img
+                          src={dmModal.image_url.trim()}
+                          alt="DM Modal Preview"
+                          className="tg-photo"
+                          onError={(e) => { e.currentTarget.style.display = "none"; }}
+                        />
+                      )}
+                      {dmModal.title?.trim() && (
+                        <>
+                          <strong>{dmModal.title.trim()}</strong>
+                          {"\n────────────────────\n\n"}
+                        </>
+                      )}
+                      {dmModal.content?.trim() || "Nội dung tin nhắn riêng sẽ hiển thị tại đây..."}
+                    </div>
+                  </div>
+                </Col>
+              </Row>
             )}
           </Modal>
 
