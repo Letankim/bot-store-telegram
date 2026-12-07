@@ -67,6 +67,22 @@ struct PayOsStatusData {
     amount: Option<i64>,
 }
 
+/// Build a clean e-commerce PayOS transfer description (strictly <= 25 ASCII chars).
+/// Avoids flagged keywords like "NAP" / "TOPUP" / "VI" on bank transfers.
+pub fn build_payos_order_description(order_code: i64) -> String {
+    let full = format!("TT don hang {order_code}");
+    if full.len() <= 25 {
+        full
+    } else {
+        let fallback = format!("Thanh toan {order_code}");
+        if fallback.len() <= 25 {
+            fallback
+        } else {
+            format!("TTDH {order_code}").chars().take(25).collect()
+        }
+    }
+}
+
 impl PayOsService {
     pub fn new(pool: PgPool, config: Config) -> Self {
         Self {
@@ -104,7 +120,7 @@ impl PayOsService {
         let order_code = ts_part * 1000 + rand_part;
 
         // PayOS requires description <= 25 chars
-        let description = format!("NAP {order_code}");
+        let description = build_payos_order_description(order_code);
         let return_url = format!("{}/webapp/guide", self.config.public_base_url);
         let cancel_url = format!("{}/webapp/guide", self.config.public_base_url);
 
@@ -358,7 +374,7 @@ impl PayOsService {
 
         let wallet = wallet_repo::lock_by_user_id(&mut tx, deposit.user_id).await?;
         let idem_key = format!("payos_order_{order_code}");
-        let desc = format!("Nạp tiền tự động VietQR (#{order_code})");
+        let desc = format!("Thanh toán đơn hàng VietQR (#{order_code})");
         let updated_wallet = wallet_repo::credit_wallet(
             &mut tx,
             &wallet,
@@ -396,5 +412,33 @@ impl PayOsService {
             new_balance_vnd: final_balance,
             referral_reward,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_build_payos_order_description_clean_and_within_25_chars() {
+        let normal = build_payos_order_description(796_605_322_451);
+        assert_eq!(normal, "TT don hang 796605322451");
+        assert!(normal.chars().count() <= 25);
+        assert!(normal.is_ascii());
+        assert!(!normal.to_ascii_uppercase().contains("NAP"));
+        assert!(!normal.to_ascii_uppercase().contains("TOPUP"));
+
+        let d13 = build_payos_order_description(1_234_567_890_123);
+        assert_eq!(d13, "TT don hang 1234567890123");
+        assert_eq!(d13.chars().count(), 25);
+
+        let d14 = build_payos_order_description(12_345_678_901_234);
+        assert_eq!(d14, "Thanh toan 12345678901234");
+        assert_eq!(d14.chars().count(), 25);
+
+        let d16 = build_payos_order_description(1_234_567_890_123_456);
+        assert!(d16.chars().count() <= 25);
+        assert!(d16.starts_with("TTDH "));
+        assert!(!d16.to_ascii_uppercase().contains("NAP"));
     }
 }

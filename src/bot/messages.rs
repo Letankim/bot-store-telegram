@@ -602,8 +602,8 @@ pub fn vietqr_photo_caption(
     }
 
     format!(
-        "💳 <b>MÃ QR CHUYỂN KHOẢN TỰ ĐỘNG (VIETQR)</b>\n\n\
-         • Mã giao dịch: <code>{}</code>\n\
+        "💳 <b>MÃ QR THANH TOÁN ĐƠN HÀNG (VIETQR)</b>\n\n\
+         • Mã đơn thanh toán: <code>{}</code>\n\
          • Số tiền: <b>{} đ</b>\n\
          • Nội dung CK: <code>{}</code>{}\n\n\
          📱 Mở ứng dụng Ngân hàng và <b>quét trực tiếp mã QR phía trên</b>.\n\

@@ -103,9 +103,9 @@ pub async fn payos_webhook(
                 .unwrap_or_default();
 
             let msg = format!(
-                "✅ <b>Nạp tiền vào ví thành công!</b>\n\n\
-                 • Mã giao dịch: <code>{}</code>\n\
-                 • Số tiền đã nạp: <b>+{} đ</b>{}\n\
+                "✅ <b>Xác nhận thanh toán thành công!</b>\n\n\
+                 • Mã đơn thanh toán: <code>{}</code>\n\
+                 • Số tiền đã ghi nhận: <b>+{} đ</b>{}\n\
                  • Số dư ví hiện tại: <b>{} đ</b>\n\n\
                  🚀 Bấm <b>🛍️ Sản phẩm</b> (hoặc /shop) để mua hàng ngay bây giờ!",
                 outcome.order_code,

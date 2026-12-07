@@ -347,9 +347,9 @@ mod tests {
         let mut data = serde_json::Map::new();
         data.insert("orderCode".to_string(), serde_json::json!(123456));
         data.insert("amount".to_string(), serde_json::json!(40000));
-        data.insert("description".to_string(), serde_json::json!("NAP 123456"));
+        data.insert("description".to_string(), serde_json::json!("TT don hang 123456"));
 
-        let query = "amount=40000&description=NAP 123456&orderCode=123456";
+        let query = "amount=40000&description=TT don hang 123456&orderCode=123456";
         let mut mac = <HmacSha256 as Mac>::new_from_slice(checksum_key.as_bytes()).unwrap();
         mac.update(query.as_bytes());
         let sig = hex::encode(mac.finalize().into_bytes());
