@@ -16,6 +16,7 @@ use crate::state::SharedState;
 pub fn build_router(state: SharedState) -> Router {
     let admin_routes = Router::new()
         .route("/settings", get(admin::get_settings).put(admin::update_settings))
+        .route("/analytics", get(admin::get_analytics))
         .route("/smm/info", get(admin::smm_partner_info))
         .route("/bot/status", get(admin::bot_status))
         .route("/bot/setup", post(admin::bot_setup))

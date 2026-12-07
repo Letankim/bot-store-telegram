@@ -4,11 +4,13 @@ use axum::{
     http::{HeaderMap, HeaderValue, header::SET_COOKIE},
     response::{Html, IntoResponse, Response},
 };
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
 use teloxide::{
     payloads::SetWebhookSetters,
     prelude::*,
-    types::{InlineKeyboardButton, InlineKeyboardMarkup, ParseMode},
+    types::{InlineKeyboardButton, InlineKeyboardMarkup, InputFile, ParseMode},
 };
 use url::Url;
 use uuid::Uuid;
@@ -25,7 +27,7 @@ use crate::{
     },
     error::AppError,
     repo::{
-        activation_repo, partner_repo, plan_repo, settings_repo,
+        activation_repo, asset_repo, partner_repo, plan_repo, settings_repo,
         user_repo::{self, AdminUserWithWallet, AdminUsersSummary},
         wallet_repo,
     },
@@ -885,6 +887,8 @@ pub struct CompleteOrderReq {
     pub delivery_template: Option<String>,
     pub delivery_info_note: Option<String>,
     pub delivery_image_url: Option<String>,
+    pub use_format: Option<bool>,
+    pub notify_customer: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -894,13 +898,16 @@ pub struct OrderStatusRes {
     pub status: String,
 }
 
-/// Mark an order COMPLETED and notify the customer via Telegram using formatted 1-2 bubble delivery (+ optional image).
+/// Mark an order COMPLETED and optionally notify customer via Telegram (formatted 1-2 bubbles or raw direct text + image).
 pub async fn complete_order(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
     Path(order_id): Path<Uuid>,
     Json(payload): Json<CompleteOrderReq>,
 ) -> Result<ApiResponse<OrderStatusRes>, AppError> {
+    let notify_customer = payload.notify_customer.unwrap_or(true);
+    let use_format = payload.use_format.unwrap_or(true);
+
     let settings = settings_repo::get_settings(&state.pool).await.ok();
     let existing = activation_repo::find_by_id(&state.pool, order_id)
         .await?
@@ -914,11 +921,20 @@ pub async fn complete_order(
         .as_ref()
         .map(|s| s.default_delivery_image_url.as_str())
         .unwrap_or("");
-    let eff_img = crate::services::delivery_service::resolve_effective_str(
-        payload.delivery_image_url.as_deref(),
-        prod_img,
-        def_img,
-    );
+    let eff_img = if use_format {
+        crate::services::delivery_service::resolve_effective_str(
+            payload.delivery_image_url.as_deref(),
+            prod_img,
+            def_img,
+        )
+    } else {
+        payload
+            .delivery_image_url
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string()
+    };
     let img_opt = if eff_img.is_empty() {
         None
     } else {
@@ -963,39 +979,73 @@ pub async fn complete_order(
         .filter(|v| !v.is_empty())
         .unwrap_or_default();
 
-    let d_ctx = crate::services::delivery_service::DeliveryContext {
-        order_code: outcome.order.order_code.clone(),
-        product_name: outcome
-            .plan_name
-            .clone()
-            .unwrap_or_else(|| "Gemini Pro".to_string()),
-        quantity: 1,
-        price_vnd: outcome.order.price_paid_vnd,
-        items,
-        admin_note: outcome.order.admin_note.clone(),
-        extract_link: outcome.order.external_result.clone(),
-        support_handle: support_handle.to_string(),
+    let product_name = outcome
+        .plan_name
+        .clone()
+        .unwrap_or_else(|| "Gemini Pro".to_string());
+
+    let status_msg = if !notify_customer {
+        "Đã đánh dấu hoàn tất đơn (không gửi thông báo Telegram cho khách).".to_string()
+    } else if use_format {
+        let d_ctx = crate::services::delivery_service::DeliveryContext {
+            order_code: outcome.order.order_code.clone(),
+            product_name,
+            quantity: 1,
+            price_vnd: outcome.order.price_paid_vnd,
+            items,
+            admin_note: outcome.order.admin_note.clone(),
+            extract_link: outcome.order.external_result.clone(),
+            support_handle: support_handle.to_string(),
+        };
+
+        let receipt = crate::services::delivery_service::send_formatted_delivery_with_admin_copy(
+            &state,
+            outcome.user_telegram_id,
+            customer_label,
+            &d_ctx,
+            p_tpl,
+            p_info,
+            p_img,
+            payload.delivery_template.as_deref(),
+            payload.delivery_info_note.as_deref(),
+            payload.delivery_image_url.as_deref(),
+        )
+        .await;
+
+        crate::services::delivery_service::format_completion_feedback(
+            "Đã hoàn tất đơn kích hoạt",
+            receipt,
+            state.config.admin_telegram_id.is_some(),
+        )
+    } else {
+        let raw_built = crate::services::delivery_service::build_raw_delivery_text(
+            &items,
+            outcome.order.admin_note.as_deref(),
+        );
+        let raw_text = if raw_built.is_empty() && img_opt.is_none() {
+            "Đã hoàn tất đơn hàng.".to_string()
+        } else {
+            raw_built
+        };
+        let receipt = crate::services::delivery_service::send_raw_delivery_with_admin_copy(
+            &state,
+            outcome.user_telegram_id,
+            customer_label,
+            &outcome.order.order_code,
+            &product_name,
+            1,
+            &raw_text,
+            img_opt,
+            support_handle,
+        )
+        .await;
+
+        crate::services::delivery_service::format_completion_feedback(
+            "Đã hoàn tất đơn kích hoạt (gửi trực tiếp không theo format)",
+            receipt,
+            state.config.admin_telegram_id.is_some(),
+        )
     };
-
-    let receipt = crate::services::delivery_service::send_formatted_delivery_with_admin_copy(
-        &state,
-        outcome.user_telegram_id,
-        customer_label,
-        &d_ctx,
-        p_tpl,
-        p_info,
-        p_img,
-        payload.delivery_template.as_deref(),
-        payload.delivery_info_note.as_deref(),
-        payload.delivery_image_url.as_deref(),
-    )
-    .await;
-
-    let status_msg = crate::services::delivery_service::format_completion_feedback(
-        "Đã hoàn tất đơn kích hoạt",
-        receipt,
-        state.config.admin_telegram_id.is_some(),
-    );
 
     Ok(ApiResponse::ok(
         OrderStatusRes {
@@ -1302,8 +1352,10 @@ pub async fn update_plan(
 
 #[derive(Debug, Deserialize)]
 pub struct BroadcastReq {
-    pub title: String,
+    pub title: Option<String>,
+    #[serde(default)]
     pub content: String,
+    pub image_url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1311,54 +1363,181 @@ pub struct BroadcastRes {
     pub target_users: usize,
 }
 
-/// Admin manually broadcasts a maintenance or general announcement to all active Telegram users.
+#[derive(Clone)]
+enum BroadcastMedia {
+    None,
+    Memory { bytes: Vec<u8>, file_name: String },
+    RemoteUrl(Url),
+}
+
+impl BroadcastMedia {
+    fn to_input_file(&self) -> Option<InputFile> {
+        match self {
+            BroadcastMedia::None => None,
+            BroadcastMedia::Memory { bytes, file_name } => {
+                Some(InputFile::memory(bytes.clone()).file_name(file_name.clone()))
+            }
+            BroadcastMedia::RemoteUrl(url) => Some(InputFile::url(url.clone())),
+        }
+    }
+
+    fn has_image(&self) -> bool {
+        !matches!(self, BroadcastMedia::None)
+    }
+}
+
+async fn send_broadcast_to_chat(
+    bot: &Bot,
+    chat_id: ChatId,
+    html_body: &str,
+    media: &BroadcastMedia,
+    kb: InlineKeyboardMarkup,
+) -> bool {
+    if let Some(input_file) = media.to_input_file() {
+        if html_body.is_empty() {
+            return bot
+                .send_photo(chat_id, input_file)
+                .reply_markup(kb)
+                .await
+                .is_ok();
+        }
+        if html_body.chars().count() <= 950 {
+            if bot
+                .send_photo(chat_id, input_file)
+                .caption(html_body.to_string())
+                .parse_mode(ParseMode::Html)
+                .reply_markup(kb.clone())
+                .await
+                .is_ok()
+            {
+                return true;
+            }
+            return bot
+                .send_message(chat_id, html_body.to_string())
+                .parse_mode(ParseMode::Html)
+                .reply_markup(kb)
+                .await
+                .is_ok();
+        }
+        let photo_ok = bot.send_photo(chat_id, input_file).await.is_ok();
+        let text_ok = bot
+            .send_message(chat_id, html_body.to_string())
+            .parse_mode(ParseMode::Html)
+            .reply_markup(kb)
+            .await
+            .is_ok();
+        return text_ok || photo_ok;
+    }
+
+    if html_body.is_empty() {
+        return false;
+    }
+
+    bot.send_message(chat_id, html_body.to_string())
+        .parse_mode(ParseMode::Html)
+        .reply_markup(kb)
+        .await
+        .is_ok()
+}
+
+/// Admin manually broadcasts an announcement (optional title, body, and optional image) to all active Telegram users.
 pub async fn broadcast_announcement(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
     Json(payload): Json<BroadcastReq>,
 ) -> Result<ApiResponse<BroadcastRes>, AppError> {
-    let title = payload.title.trim();
+    let title_opt = payload
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let content = payload.content.trim();
-    if title.is_empty() || content.is_empty() {
+    let img_opt = payload
+        .image_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if content.is_empty() && img_opt.is_none() {
         return Err(AppError::Validation(
-            "Vui lòng nhập đầy đủ tiêu đề và nội dung thông báo.".to_string(),
+            "Vui lòng nhập nội dung thông báo hoặc chọn ảnh đính kèm.".to_string(),
         ));
     }
 
+    let media = if let Some(raw_url) = img_opt {
+        if let Some(asset_id) =
+            crate::services::delivery_service::extract_local_asset_uuid(raw_url)
+        {
+            let asset = asset_repo::find_asset_by_id(&state.pool, asset_id)
+                .await?
+                .ok_or_else(|| AppError::NotFound("Không tìm thấy ảnh đã tải lên.".to_string()))?;
+            let fname = if asset.file_name.trim().is_empty() {
+                "broadcast.png".to_string()
+            } else {
+                asset.file_name
+            };
+            BroadcastMedia::Memory {
+                bytes: asset.data,
+                file_name: fname,
+            }
+        } else {
+            let resolved_url = if raw_url.starts_with('/') {
+                format!("{}{}", state.config.public_base_url, raw_url)
+            } else {
+                raw_url.to_string()
+            };
+            let parsed = Url::parse(&resolved_url).map_err(|_| {
+                AppError::Validation("URL ảnh đính kèm không hợp lệ.".to_string())
+            })?;
+            BroadcastMedia::RemoteUrl(parsed)
+        }
+    } else {
+        BroadcastMedia::None
+    };
+
+    let settings = settings_repo::get_settings(&state.pool).await.ok();
+    let support_handle = settings
+        .as_ref()
+        .map(|s| s.support_handle.as_str())
+        .unwrap_or(state.config.support_handle.as_str());
+
+    let formatted = crate::services::delivery_service::format_direct_message_html(
+        title_opt,
+        content,
+        support_handle,
+    );
+
     let tg_ids = user_repo::list_all_active_telegram_ids(&state.pool).await?;
     let total = tg_ids.len();
-
-    let formatted = format!(
-        "<b>{}</b>\n\
-         ══════════════════════════\n\n\
-         {}",
-        escape_html(title),
-        escape_html(content),
-    );
 
     let state_bg = state.clone();
     tokio::spawn(async move {
         let kb = bot::keyboards::maintenance_broadcast_keyboard();
         let mut sent_ok = 0usize;
         for tg_id in tg_ids {
-            if state_bg
-                .bot
-                .send_message(ChatId(tg_id), &formatted)
-                .parse_mode(ParseMode::Html)
-                .reply_markup(kb.clone())
+            if send_broadcast_to_chat(&state_bg.bot, ChatId(tg_id), &formatted, &media, kb.clone())
                 .await
-                .is_ok()
             {
                 sent_ok += 1;
             }
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
         }
         if let Some(admin_id) = state_bg.config.admin_telegram_id {
+            let media_line = if media.has_image() {
+                "\n• Ảnh đính kèm: <b>Có</b>"
+            } else {
+                ""
+            };
+            let preview_block = if formatted.is_empty() {
+                "<i>(Chỉ gửi ảnh đính kèm)</i>".to_string()
+            } else {
+                format!("<blockquote>{formatted}</blockquote>")
+            };
             let report = format!(
                 "📢 <b>[ADMIN] HOÀN TẤT GỬI THÔNG BÁO HÀNG LOẠT</b>\n\n\
-                 • Đã gửi thành công: <b>{sent_ok} / {total}</b> người dùng\n\n\
+                 • Đã gửi thành công: <b>{sent_ok} / {total}</b> người dùng{media_line}\n\n\
                  📩 <b>Nội dung đã gửi:</b>\n\
-                 <blockquote>{formatted}</blockquote>"
+                 {preview_block}"
             );
             let _ = state_bg
                 .bot
@@ -1586,6 +1765,8 @@ pub async fn manual_credit_wallet(
 #[derive(Debug, Deserialize)]
 pub struct ListUsersQuery {
     pub search: Option<String>,
+    pub joined_from: Option<String>,
+    pub joined_to: Option<String>,
     pub page: Option<u32>,
     pub per_page: Option<u32>,
 }
@@ -1596,7 +1777,13 @@ pub struct ListUsersRes {
     pub users: Vec<AdminUserWithWallet>,
 }
 
-/// List all users with global summary stats, wallet balances, order counts & pagination.
+fn parse_naive_date_opt(raw: Option<&str>) -> Option<NaiveDate> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+}
+
+/// List all users with global summary stats, wallet balances, order counts, join date filtering & pagination.
 pub async fn list_users(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1605,11 +1792,15 @@ pub async fn list_users(
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
     let offset = i64::from((page - 1) * per_page);
+    let joined_from = parse_naive_date_opt(q.joined_from.as_deref());
+    let joined_to = parse_naive_date_opt(q.joined_to.as_deref());
 
     let summary = user_repo::get_users_summary(&state.pool).await?;
     let (users, total) = user_repo::list_users_with_wallets(
         &state.pool,
         q.search.as_deref(),
+        joined_from,
+        joined_to,
         i64::from(per_page),
         offset,
     )
@@ -2444,19 +2635,24 @@ pub async fn push_partner_order_api(
 
 #[derive(Debug, Deserialize)]
 pub struct CompletePartnerOrderReq {
+    #[serde(default)]
     pub delivered_text: String,
     pub delivery_template: Option<String>,
     pub delivery_info_note: Option<String>,
     pub delivery_image_url: Option<String>,
+    pub use_format: Option<bool>,
+    pub notify_customer: Option<bool>,
 }
 
-/// Manually complete & deliver a `PENDING` Server 2 / Server 3 order with custom formatted message(s) + optional image.
+/// Manually complete & deliver a `PENDING` Server 2 / Server 3 order with custom message(s) or silent completion.
 pub async fn complete_partner_order(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
     Path(order_id): Path<Uuid>,
     Json(payload): Json<CompletePartnerOrderReq>,
 ) -> Result<ApiResponse<PartnerOrder>, AppError> {
+    let use_format = payload.use_format.unwrap_or(true);
+    let notify_customer = payload.notify_customer.unwrap_or(true);
     let (completed, _items, receipt) = partner_shop_service::admin_complete_partner_order_manual(
         &state,
         order_id,
@@ -2464,13 +2660,25 @@ pub async fn complete_partner_order(
         payload.delivery_template.as_deref(),
         payload.delivery_info_note.as_deref(),
         payload.delivery_image_url.as_deref(),
+        use_format,
+        notify_customer,
     )
     .await?;
-    let msg = crate::services::delivery_service::format_completion_feedback(
-        "Đã bàn giao đơn hàng thủ công",
-        receipt,
-        state.config.admin_telegram_id.is_some(),
-    );
+    let msg = if !notify_customer {
+        "Đã đánh dấu hoàn tất đơn (không gửi thông báo Telegram cho khách).".to_string()
+    } else if use_format {
+        crate::services::delivery_service::format_completion_feedback(
+            "Đã bàn giao đơn hàng thủ công",
+            receipt,
+            state.config.admin_telegram_id.is_some(),
+        )
+    } else {
+        crate::services::delivery_service::format_completion_feedback(
+            "Đã bàn giao đơn hàng (gửi trực tiếp không theo format)",
+            receipt,
+            state.config.admin_telegram_id.is_some(),
+        )
+    };
     Ok(ApiResponse::ok(completed, msg, ctx.request_id))
 }
 
@@ -2608,4 +2816,438 @@ pub async fn ingest_partner_message(
         )
     };
     Ok(ApiResponse::ok(outcome, msg, ctx.request_id))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnalyticsQuery {
+    pub days: Option<i64>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AnalyticsSummary {
+    pub total_revenue_vnd: i64,
+    pub s1_revenue_vnd: i64,
+    pub s2_revenue_vnd: i64,
+    pub s3_revenue_vnd: i64,
+    pub total_profit_vnd: i64,
+    pub total_deposits_vnd: i64,
+    pub deposits_count: i64,
+    pub completed_orders: i64,
+    pub pending_orders: i64,
+    pub refunded_orders: i64,
+    pub total_orders: i64,
+    pub new_users_count: i64,
+    pub total_users_all_time: i64,
+    pub active_buyers_count: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct AnalyticsSummaryRow {
+    s1_revenue_vnd: i64,
+    s2_revenue_vnd: i64,
+    s3_revenue_vnd: i64,
+    partner_profit_vnd: i64,
+    total_deposits_vnd: i64,
+    deposits_count: i64,
+    completed_orders: i64,
+    pending_orders: i64,
+    refunded_orders: i64,
+    new_users_count: i64,
+    total_users_all_time: i64,
+    active_buyers_count: i64,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct DailyAnalyticsPoint {
+    pub date: String,
+    pub revenue_vnd: i64,
+    pub profit_vnd: i64,
+    pub deposits_vnd: i64,
+    pub orders_count: i64,
+    pub new_users_count: i64,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct TopProductStat {
+    pub product_name: String,
+    pub server_label: String,
+    pub orders_count: i64,
+    pub quantity_sold: i64,
+    pub revenue_vnd: i64,
+    pub profit_vnd: i64,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct RecentJoinedUser {
+    pub id: Uuid,
+    pub telegram_id: i64,
+    pub username: Option<String>,
+    pub full_name: String,
+    pub email: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub balance_vnd: i64,
+    pub total_deposited_vnd: i64,
+    pub orders_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AnalyticsResponse {
+    pub from: String,
+    pub to: String,
+    pub range_key: String,
+    pub summary: AnalyticsSummary,
+    pub daily: Vec<DailyAnalyticsPoint>,
+    pub top_products: Vec<TopProductStat>,
+    pub recent_users: Vec<RecentJoinedUser>,
+}
+
+/// Resolve `[start_date, end_date]` (Asia/Ho_Chi_Minh local calendar days) and range key for analytics queries.
+pub fn resolve_analytics_date_range(
+    today_vn: NaiveDate,
+    days: Option<i64>,
+    from: Option<&str>,
+    to: Option<&str>,
+    earliest_vn: Option<NaiveDate>,
+) -> (NaiveDate, NaiveDate, String) {
+    let from_d = parse_naive_date_opt(from);
+    let to_d = parse_naive_date_opt(to);
+
+    if from_d.is_some() || to_d.is_some() {
+        let mut end = to_d.unwrap_or(today_vn);
+        let mut start = from_d.unwrap_or_else(|| end - chrono::Duration::days(29));
+        if start > end {
+            std::mem::swap(&mut start, &mut end);
+        }
+        let min_allowed = end - chrono::Duration::days(365);
+        if start < min_allowed {
+            start = min_allowed;
+        }
+        return (start, end, "custom".to_string());
+    }
+
+    if days == Some(0) {
+        let fallback_start = today_vn - chrono::Duration::days(29);
+        let mut start = earliest_vn.unwrap_or(fallback_start).min(today_vn);
+        let min_allowed = today_vn - chrono::Duration::days(365);
+        if start < min_allowed {
+            start = min_allowed;
+        }
+        return (start, today_vn, "all".to_string());
+    }
+
+    let span = days.unwrap_or(30).clamp(1, 366);
+    let start = today_vn - chrono::Duration::days(span - 1);
+    (start, today_vn, format!("{span}d"))
+}
+
+/// Admin overview analytics endpoint: revenue, profit, VietQR deposits, orders, new user signups,
+/// continuous daily series (`Asia/Ho_Chi_Minh`), top products, and recent joined users.
+pub async fn get_analytics(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Query(q): Query<AnalyticsQuery>,
+) -> Result<ApiResponse<AnalyticsResponse>, AppError> {
+    let today_vn = (Utc::now() + chrono::Duration::hours(7)).date_naive();
+
+    let earliest_vn = if q.days == Some(0) && q.from.is_none() && q.to.is_none() {
+        let row: (Option<NaiveDate>,) = sqlx::query_as(
+            "SELECT LEAST(
+                COALESCE((SELECT MIN(DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')) FROM users), $1::date),
+                COALESCE((SELECT MIN(DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')) FROM activation_orders), $1::date),
+                COALESCE((SELECT MIN(DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')) FROM partner_orders), $1::date)
+            )",
+        )
+        .bind(today_vn)
+        .fetch_one(&state.pool)
+        .await?;
+        row.0
+    } else {
+        None
+    };
+
+    let (start_date, end_date, range_key) = resolve_analytics_date_range(
+        today_vn,
+        q.days,
+        q.from.as_deref(),
+        q.to.as_deref(),
+        earliest_vn,
+    );
+
+    let sum_row = sqlx::query_as::<_, AnalyticsSummaryRow>(
+        "SELECT
+            (
+                SELECT COALESCE(SUM(price_paid_vnd), 0)::BIGINT
+                FROM activation_orders
+                WHERE status = 'COMPLETED'
+                  AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            ) AS s1_revenue_vnd,
+            (
+                SELECT COALESCE(SUM(total_sell_price_vnd), 0)::BIGINT
+                FROM partner_orders
+                WHERE status = 'COMPLETED'
+                  AND provider_code = 'altivox'
+                  AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            ) AS s2_revenue_vnd,
+            (
+                SELECT COALESCE(SUM(total_sell_price_vnd), 0)::BIGINT
+                FROM partner_orders
+                WHERE status = 'COMPLETED'
+                  AND provider_code <> 'altivox'
+                  AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            ) AS s3_revenue_vnd,
+            (
+                SELECT COALESCE(SUM(profit_vnd), 0)::BIGINT
+                FROM partner_orders
+                WHERE status = 'COMPLETED'
+                  AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            ) AS partner_profit_vnd,
+            (
+                SELECT COALESCE(SUM(amount_vnd), 0)::BIGINT
+                FROM payos_deposits
+                WHERE status = 'PAID'
+                  AND DATE(COALESCE(paid_at, created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            ) AS total_deposits_vnd,
+            (
+                SELECT COUNT(*)::BIGINT
+                FROM payos_deposits
+                WHERE status = 'PAID'
+                  AND DATE(COALESCE(paid_at, created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            ) AS deposits_count,
+            (
+                (SELECT COUNT(*) FROM activation_orders WHERE status = 'COMPLETED' AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2)
+                + (SELECT COUNT(*) FROM partner_orders WHERE status = 'COMPLETED' AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2)
+            )::BIGINT AS completed_orders,
+            (
+                (SELECT COUNT(*) FROM activation_orders WHERE status IN ('PENDING', 'PROCESSING') AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2)
+                + (SELECT COUNT(*) FROM partner_orders WHERE status IN ('PENDING', 'PROCESSING') AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2)
+            )::BIGINT AS pending_orders,
+            (
+                (SELECT COUNT(*) FROM activation_orders WHERE status = 'REFUNDED' AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2)
+                + (SELECT COUNT(*) FROM partner_orders WHERE status = 'REFUNDED' AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2)
+            )::BIGINT AS refunded_orders,
+            (
+                SELECT COUNT(*)::BIGINT
+                FROM users
+                WHERE DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            ) AS new_users_count,
+            (
+                SELECT COUNT(*)::BIGINT FROM users
+            ) AS total_users_all_time,
+            (
+                SELECT COUNT(DISTINCT uid)::BIGINT FROM (
+                    SELECT user_id AS uid FROM activation_orders
+                    WHERE status <> 'REFUNDED' AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+                    UNION
+                    SELECT user_id AS uid FROM partner_orders
+                    WHERE status <> 'REFUNDED' AND DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+                ) b
+            ) AS active_buyers_count",
+    )
+    .bind(start_date)
+    .bind(end_date)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let summary = AnalyticsSummary {
+        total_revenue_vnd: sum_row.s1_revenue_vnd + sum_row.s2_revenue_vnd + sum_row.s3_revenue_vnd,
+        s1_revenue_vnd: sum_row.s1_revenue_vnd,
+        s2_revenue_vnd: sum_row.s2_revenue_vnd,
+        s3_revenue_vnd: sum_row.s3_revenue_vnd,
+        total_profit_vnd: sum_row.s1_revenue_vnd + sum_row.partner_profit_vnd,
+        total_deposits_vnd: sum_row.total_deposits_vnd,
+        deposits_count: sum_row.deposits_count,
+        completed_orders: sum_row.completed_orders,
+        pending_orders: sum_row.pending_orders,
+        refunded_orders: sum_row.refunded_orders,
+        total_orders: sum_row.completed_orders + sum_row.pending_orders + sum_row.refunded_orders,
+        new_users_count: sum_row.new_users_count,
+        total_users_all_time: sum_row.total_users_all_time,
+        active_buyers_count: sum_row.active_buyers_count,
+    };
+
+    let daily = sqlx::query_as::<_, DailyAnalyticsPoint>(
+        "WITH days AS (
+            SELECT generate_series($1::date, $2::date, interval '1 day')::date AS d
+        ),
+        s1 AS (
+            SELECT
+                DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AS d,
+                COALESCE(SUM(price_paid_vnd) FILTER (WHERE status = 'COMPLETED'), 0)::BIGINT AS rev,
+                COUNT(*)::BIGINT AS cnt
+            FROM activation_orders
+            WHERE DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            GROUP BY 1
+        ),
+        sp AS (
+            SELECT
+                DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AS d,
+                COALESCE(SUM(total_sell_price_vnd) FILTER (WHERE status = 'COMPLETED'), 0)::BIGINT AS rev,
+                COALESCE(SUM(profit_vnd) FILTER (WHERE status = 'COMPLETED'), 0)::BIGINT AS profit,
+                COUNT(*)::BIGINT AS cnt
+            FROM partner_orders
+            WHERE DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            GROUP BY 1
+        ),
+        dep AS (
+            SELECT
+                DATE(COALESCE(paid_at, created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh') AS d,
+                COALESCE(SUM(amount_vnd), 0)::BIGINT AS amt
+            FROM payos_deposits
+            WHERE status = 'PAID'
+              AND DATE(COALESCE(paid_at, created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            GROUP BY 1
+        ),
+        usr AS (
+            SELECT
+                DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AS d,
+                COUNT(*)::BIGINT AS cnt
+            FROM users
+            WHERE DATE(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            GROUP BY 1
+        )
+        SELECT
+            TO_CHAR(days.d, 'YYYY-MM-DD') AS date,
+            (COALESCE(s1.rev, 0) + COALESCE(sp.rev, 0))::BIGINT AS revenue_vnd,
+            (COALESCE(s1.rev, 0) + COALESCE(sp.profit, 0))::BIGINT AS profit_vnd,
+            COALESCE(dep.amt, 0)::BIGINT AS deposits_vnd,
+            (COALESCE(s1.cnt, 0) + COALESCE(sp.cnt, 0))::BIGINT AS orders_count,
+            COALESCE(usr.cnt, 0)::BIGINT AS new_users_count
+        FROM days
+        LEFT JOIN s1 ON s1.d = days.d
+        LEFT JOIN sp ON sp.d = days.d
+        LEFT JOIN dep ON dep.d = days.d
+        LEFT JOIN usr ON usr.d = days.d
+        ORDER BY days.d ASC",
+    )
+    .bind(start_date)
+    .bind(end_date)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let top_products = sqlx::query_as::<_, TopProductStat>(
+        "SELECT
+            product_name,
+            server_label,
+            SUM(orders_count)::BIGINT AS orders_count,
+            SUM(quantity_sold)::BIGINT AS quantity_sold,
+            SUM(revenue_vnd)::BIGINT AS revenue_vnd,
+            SUM(profit_vnd)::BIGINT AS profit_vnd
+        FROM (
+            SELECT
+                COALESCE(gp.name, 'Gemini Pro') AS product_name,
+                'Server 1'::TEXT AS server_label,
+                COUNT(*)::BIGINT AS orders_count,
+                COUNT(*)::BIGINT AS quantity_sold,
+                COALESCE(SUM(ao.price_paid_vnd), 0)::BIGINT AS revenue_vnd,
+                COALESCE(SUM(ao.price_paid_vnd), 0)::BIGINT AS profit_vnd
+            FROM activation_orders ao
+            LEFT JOIN gemini_plans gp ON gp.id = ao.plan_id
+            WHERE ao.status = 'COMPLETED'
+              AND DATE(ao.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            GROUP BY COALESCE(gp.name, 'Gemini Pro')
+            UNION ALL
+            SELECT
+                po.product_name,
+                CASE WHEN po.provider_code = 'altivox' THEN 'Server 2' ELSE 'Server 3' END::TEXT AS server_label,
+                COUNT(*)::BIGINT AS orders_count,
+                COALESCE(SUM(po.quantity), 0)::BIGINT AS quantity_sold,
+                COALESCE(SUM(po.total_sell_price_vnd), 0)::BIGINT AS revenue_vnd,
+                COALESCE(SUM(po.profit_vnd), 0)::BIGINT AS profit_vnd
+            FROM partner_orders po
+            WHERE po.status = 'COMPLETED'
+              AND DATE(po.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+            GROUP BY po.product_name, CASE WHEN po.provider_code = 'altivox' THEN 'Server 2' ELSE 'Server 3' END
+        ) combined
+        GROUP BY product_name, server_label
+        ORDER BY revenue_vnd DESC, quantity_sold DESC
+        LIMIT 8",
+    )
+    .bind(start_date)
+    .bind(end_date)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let recent_users = sqlx::query_as::<_, RecentJoinedUser>(
+        "SELECT
+            u.id,
+            u.telegram_id,
+            u.username,
+            u.full_name,
+            u.email,
+            u.created_at,
+            COALESCE(w.balance_vnd, 0)::BIGINT AS balance_vnd,
+            COALESCE(w.total_deposited_vnd, 0)::BIGINT AS total_deposited_vnd,
+            (
+                (SELECT COUNT(*) FROM activation_orders ao WHERE ao.user_id = u.id)
+                + (SELECT COUNT(*) FROM partner_orders po WHERE po.user_id = u.id)
+            )::BIGINT AS orders_count
+        FROM users u
+        LEFT JOIN wallets w ON w.user_id = u.id
+        WHERE DATE(u.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN $1 AND $2
+        ORDER BY u.created_at DESC
+        LIMIT 15",
+    )
+    .bind(start_date)
+    .bind(end_date)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(ApiResponse::ok(
+        AnalyticsResponse {
+            from: start_date.format("%Y-%m-%d").to_string(),
+            to: end_date.format("%Y-%m-%d").to_string(),
+            range_key,
+            summary,
+            daily,
+            top_products,
+            recent_users,
+        },
+        "Lấy thống kê tổng quan thành công",
+        ctx.request_id,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_analytics_date_range_presets_and_custom() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+
+        let (s1, e1, k1) = resolve_analytics_date_range(today, Some(1), None, None, None);
+        assert_eq!(s1, today);
+        assert_eq!(e1, today);
+        assert_eq!(k1, "1d");
+
+        let (s7, e7, k7) = resolve_analytics_date_range(today, Some(7), None, None, None);
+        assert_eq!(s7, NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+        assert_eq!(e7, today);
+        assert_eq!(k7, "7d");
+
+        let (sd, ed, kd) = resolve_analytics_date_range(today, None, None, None, None);
+        assert_eq!(sd, NaiveDate::from_ymd_opt(2026, 11, 8).unwrap());
+        assert_eq!(ed, today);
+        assert_eq!(kd, "30d");
+
+        let earliest = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let (sa, ea, ka) =
+            resolve_analytics_date_range(today, Some(0), None, None, Some(earliest));
+        assert_eq!(sa, NaiveDate::from_ymd_opt(2025, 12, 7).unwrap());
+        assert_eq!(ea, today);
+        assert_eq!(ka, "all");
+
+        let (sc, ec, kc) = resolve_analytics_date_range(
+            today,
+            Some(7),
+            Some("2026-12-05"),
+            Some("2026-12-01"),
+            None,
+        );
+        assert_eq!(sc, NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+        assert_eq!(ec, NaiveDate::from_ymd_opt(2026, 12, 5).unwrap());
+        assert_eq!(kc, "custom");
+    }
 }

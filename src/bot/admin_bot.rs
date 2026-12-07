@@ -483,7 +483,7 @@ async fn handle_pending_input(
             } else {
                 Some(text.trim_start_matches('@'))
             };
-            match user_repo::list_users_with_wallets(&state.pool, search, 5, 0).await {
+            match user_repo::list_users_with_wallets(&state.pool, search, None, None, 5, 0).await {
                 Ok((users, total)) => {
                     if users.is_empty() {
                         admin_bot

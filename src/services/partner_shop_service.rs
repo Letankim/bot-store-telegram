@@ -1729,7 +1729,8 @@ pub async fn admin_push_partner_order_to_api(
     }
 }
 
-/// Admin manually completes a `PENDING` / `PROCESSING` Server 2 / Server 3 order with custom delivered text & optional format overrides.
+/// Admin manually completes a `PENDING` / `PROCESSING` Server 2 / Server 3 order with custom delivered text & optional format/notification flags.
+#[allow(clippy::too_many_arguments)]
 pub async fn admin_complete_partner_order_manual(
     state: &SharedState,
     order_id: Uuid,
@@ -1737,11 +1738,17 @@ pub async fn admin_complete_partner_order_manual(
     template_override: Option<&str>,
     info_note_override: Option<&str>,
     image_url_override: Option<&str>,
+    use_format: bool,
+    notify_customer: bool,
 ) -> Result<(PartnerOrder, Vec<String>, crate::services::delivery_service::DeliveryReceipt), AppError> {
     let clean_raw = delivered_text.trim();
-    if clean_raw.is_empty() {
+    let has_img_override = image_url_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
+    if notify_customer && clean_raw.is_empty() && !has_img_override {
         return Err(AppError::Validation(
-            "Vui lòng nhập nội dung tài khoản / key / kết quả bàn giao cho khách.".to_string(),
+            "Vui lòng nhập nội dung tài khoản / key / kết quả bàn giao (hoặc chọn ảnh đính kèm) cho khách.".to_string(),
         ));
     }
     let order = partner_repo::find_order_by_id(&state.pool, order_id)
@@ -1762,23 +1769,31 @@ pub async fn admin_complete_partner_order_manual(
         .as_ref()
         .map(|p| p.delivery_image_url.as_str())
         .unwrap_or("");
-    let eff_img = crate::services::delivery_service::resolve_effective_str(
-        image_url_override,
-        prod_img,
-        &settings.default_delivery_image_url,
-    );
+    let eff_img = if use_format {
+        crate::services::delivery_service::resolve_effective_str(
+            image_url_override,
+            prod_img,
+            &settings.default_delivery_image_url,
+        )
+    } else {
+        image_url_override.map(str::trim).unwrap_or("").to_string()
+    };
     let img_opt = if eff_img.is_empty() {
         None
     } else {
         Some(eff_img.as_str())
     };
 
-    let items: Vec<String> = clean_raw
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| messages::sanitize_telegram_handles(s, &settings.support_handle))
-        .collect();
+    let items: Vec<String> = if clean_raw.is_empty() {
+        vec!["Đã hoàn tất thủ công (không gửi thông báo)".to_string()]
+    } else {
+        clean_raw
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| messages::sanitize_telegram_handles(s, &settings.support_handle))
+            .collect()
+    };
 
     let items_json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string());
     let (ct, nonce) = state.crypto.encrypt(&items_json)?;
@@ -1794,17 +1809,43 @@ pub async fn admin_complete_partner_order_manual(
     )
     .await?;
 
-    let receipt = notify_customer_partner_delivery(
-        state,
-        completed.user_id,
-        &completed,
-        &items,
-        &settings.support_handle,
-        template_override,
-        info_note_override,
-        image_url_override,
-    )
-    .await;
+    let receipt = if !notify_customer {
+        crate::services::delivery_service::DeliveryReceipt::default()
+    } else if use_format {
+        notify_customer_partner_delivery(
+            state,
+            completed.user_id,
+            &completed,
+            &items,
+            &settings.support_handle,
+            template_override,
+            info_note_override,
+            image_url_override,
+        )
+        .await
+    } else {
+        let user = user_repo::find_by_id(&state.pool, completed.user_id)
+            .await
+            .ok()
+            .flatten();
+        let customer_tg_id = user.as_ref().and_then(|u| (u.telegram_id > 0).then_some(u.telegram_id));
+        let customer_label = user
+            .as_ref()
+            .map(|u| u.full_name.as_str())
+            .unwrap_or("Khách hàng");
+        crate::services::delivery_service::send_raw_delivery_with_admin_copy(
+            state,
+            customer_tg_id,
+            customer_label,
+            &completed.order_code,
+            &completed.product_name,
+            completed.quantity,
+            clean_raw,
+            image_url_override,
+            &settings.support_handle,
+        )
+        .await
+    };
 
     Ok((completed, items, receipt))
 }

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -11,6 +11,7 @@ pub struct AdminUserWithWallet {
     pub telegram_id: i64,
     pub username: Option<String>,
     pub full_name: String,
+    pub email: Option<String>,
     pub ref_code: String,
     pub role: String,
     pub is_banned: bool,
@@ -25,71 +26,64 @@ pub struct AdminUserWithWallet {
 pub async fn list_users_with_wallets(
     pool: &PgPool,
     search: Option<&str>,
+    joined_from: Option<NaiveDate>,
+    joined_to: Option<NaiveDate>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<AdminUserWithWallet>, i64), AppError> {
-    let q = search.map(str::trim).filter(|s| !s.is_empty());
+    let like_pattern: Option<String> = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|term| format!("%{term}%"));
 
-    let (rows, total) = if let Some(term) = q {
-        let like_pattern = format!("%{term}%");
-        let rows = sqlx::query_as::<_, AdminUserWithWallet>(
-            "SELECT
-                u.id, u.telegram_id, u.username, u.full_name, u.ref_code, u.role, u.is_banned, u.created_at,
-                w.id AS wallet_id, w.balance_vnd, w.total_deposited_vnd,
-                (SELECT COUNT(*) FROM activation_orders o WHERE o.user_id = u.id)::BIGINT AS orders_count,
-                (SELECT COUNT(*) FROM referrals r WHERE r.referrer_id = u.id)::BIGINT AS referrals_count
-             FROM users u
-             JOIN wallets w ON w.user_id = u.id
-             WHERE u.full_name ILIKE $1
+    let rows = sqlx::query_as::<_, AdminUserWithWallet>(
+        "SELECT
+            u.id, u.telegram_id, u.username, u.full_name, u.email, u.ref_code, u.role, u.is_banned, u.created_at,
+            w.id AS wallet_id, w.balance_vnd, w.total_deposited_vnd,
+            (
+                (SELECT COUNT(*) FROM activation_orders ao WHERE ao.user_id = u.id)
+                + (SELECT COUNT(*) FROM partner_orders po WHERE po.user_id = u.id)
+            )::BIGINT AS orders_count,
+            (SELECT COUNT(*) FROM referrals r WHERE r.referrer_id = u.id)::BIGINT AS referrals_count
+         FROM users u
+         JOIN wallets w ON w.user_id = u.id
+         WHERE ($1::text IS NULL OR (
+                u.full_name ILIKE $1
                 OR COALESCE(u.username, '') ILIKE $1
                 OR COALESCE(u.email, '') ILIKE $1
                 OR CAST(u.telegram_id AS TEXT) ILIKE $1
-             ORDER BY u.created_at DESC
-             LIMIT $2 OFFSET $3",
-        )
-        .bind(&like_pattern)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+         ))
+           AND ($2::date IS NULL OR DATE(u.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') >= $2)
+           AND ($3::date IS NULL OR DATE(u.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') <= $3)
+         ORDER BY u.created_at DESC
+         LIMIT $4 OFFSET $5",
+    )
+    .bind(like_pattern.as_deref())
+    .bind(joined_from)
+    .bind(joined_to)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
 
-        let total: (i64,) = sqlx::query_as(
-            "SELECT COUNT(*) FROM users u
-             WHERE u.full_name ILIKE $1
+    let total: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM users u
+         WHERE ($1::text IS NULL OR (
+                u.full_name ILIKE $1
                 OR COALESCE(u.username, '') ILIKE $1
                 OR COALESCE(u.email, '') ILIKE $1
-                OR CAST(u.telegram_id AS TEXT) ILIKE $1",
-        )
-        .bind(&like_pattern)
-        .fetch_one(pool)
-        .await?;
+                OR CAST(u.telegram_id AS TEXT) ILIKE $1
+         ))
+           AND ($2::date IS NULL OR DATE(u.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') >= $2)
+           AND ($3::date IS NULL OR DATE(u.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh') <= $3)",
+    )
+    .bind(like_pattern.as_deref())
+    .bind(joined_from)
+    .bind(joined_to)
+    .fetch_one(pool)
+    .await?;
 
-        (rows, total.0)
-    } else {
-        let rows = sqlx::query_as::<_, AdminUserWithWallet>(
-            "SELECT
-                u.id, u.telegram_id, u.username, u.full_name, u.ref_code, u.role, u.is_banned, u.created_at,
-                w.id AS wallet_id, w.balance_vnd, w.total_deposited_vnd,
-                (SELECT COUNT(*) FROM activation_orders o WHERE o.user_id = u.id)::BIGINT AS orders_count,
-                (SELECT COUNT(*) FROM referrals r WHERE r.referrer_id = u.id)::BIGINT AS referrals_count
-             FROM users u
-             JOIN wallets w ON w.user_id = u.id
-             ORDER BY u.created_at DESC
-             LIMIT $1 OFFSET $2",
-        )
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
-
-        let total: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users")
-            .fetch_one(pool)
-            .await?;
-
-        (rows, total.0)
-    };
-
-    Ok((rows, total))
+    Ok((rows, total.0))
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]

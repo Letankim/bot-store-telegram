@@ -142,7 +142,7 @@ pub fn resolve_effective_str(override_val: Option<&str>, product_val: &str, defa
     default_val.trim().to_string()
 }
 
-fn extract_local_asset_uuid(image_url: &str) -> Option<Uuid> {
+pub fn extract_local_asset_uuid(image_url: &str) -> Option<Uuid> {
     let trimmed = image_url.trim();
     let idx = trimmed.rfind("/api/v1/assets/")?;
     let tail = &trimmed[idx + "/api/v1/assets/".len()..];
@@ -558,9 +558,106 @@ pub async fn send_direct_telegram_message(
         .is_ok()
 }
 
+/// Build clean plain text for raw (non-templated) delivery mode from items + optional admin note.
+pub fn build_raw_delivery_text(items: &[String], admin_note: Option<&str>) -> String {
+    let clean_items: Vec<&str> = items
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let clean_note = admin_note.map(str::trim).filter(|s| !s.is_empty());
+
+    let joined_items = clean_items.join("\n");
+    match (joined_items.is_empty(), clean_note) {
+        (true, Some(note)) => note.to_string(),
+        (true, None) => String::new(),
+        (false, Some(note)) if note != joined_items => format!("{joined_items}\n\n{note}"),
+        (false, _) => joined_items,
+    }
+}
+
+/// Send raw/direct text (+ optional image) to customer WITHOUT wrapping in delivery format templates
+/// or sending Message 2, while still mirroring an audit copy to `ADMIN_TELEGRAM_ID`.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_raw_delivery_with_admin_copy(
+    state: &SharedState,
+    customer_telegram_id: Option<i64>,
+    customer_label: &str,
+    order_code: &str,
+    product_name: &str,
+    quantity: i32,
+    raw_text: &str,
+    image_url: Option<&str>,
+    support_handle: &str,
+) -> DeliveryReceipt {
+    let html_body = format_direct_message_html(None, raw_text, support_handle);
+    let img_opt = image_url.map(str::trim).filter(|s| !s.is_empty());
+
+    let valid_customer_tg = customer_telegram_id.filter(|&id| id > 0);
+    let sent_to_customer = if let Some(tg_id) = valid_customer_tg {
+        send_direct_telegram_message(state, ChatId(tg_id), &html_body, img_opt).await
+    } else {
+        false
+    };
+
+    let sent_to_admin = if let Some(admin_id) = state.config.admin_telegram_id {
+        let is_same_as_admin = valid_customer_tg == Some(admin_id);
+        let header_html = build_admin_mirror_header(
+            order_code,
+            product_name,
+            quantity,
+            customer_label,
+            valid_customer_tg,
+            sent_to_customer,
+            is_same_as_admin,
+        );
+        let header_ok = state
+            .bot
+            .send_message(ChatId(admin_id), header_html)
+            .parse_mode(ParseMode::Html)
+            .await
+            .is_ok();
+
+        let mirror_ok = if is_same_as_admin && sent_to_customer {
+            true
+        } else {
+            send_direct_telegram_message(state, ChatId(admin_id), &html_body, img_opt).await
+        };
+        header_ok && mirror_ok
+    } else {
+        false
+    };
+
+    DeliveryReceipt {
+        sent_to_customer,
+        sent_to_admin,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_build_raw_delivery_text_variants() {
+        assert_eq!(
+            build_raw_delivery_text(&["KEY-1".into(), "KEY-2".into()], None),
+            "KEY-1\nKEY-2"
+        );
+        assert_eq!(
+            build_raw_delivery_text(&[], Some("Đã nâng xong gmail của bạn")),
+            "Đã nâng xong gmail của bạn"
+        );
+        assert_eq!(
+            build_raw_delivery_text(&["KEY-1".into()], Some("Bảo hành 24h")),
+            "KEY-1\n\nBảo hành 24h"
+        );
+        assert_eq!(
+            build_raw_delivery_text(&["KEY-1".into()], Some("KEY-1")),
+            "KEY-1"
+        );
+        assert_eq!(build_raw_delivery_text(&[], Some("   ")), "");
+    }
 
     #[test]
     fn test_render_delivery_messages_matches_screenshot_format() {

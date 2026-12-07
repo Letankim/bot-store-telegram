@@ -10,6 +10,7 @@
   <script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.13/dayjs.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/antd@5.21.6/dist/antd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@ant-design/icons@5.5.1/dist/index.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.2/babel.min.js"></script>
   <style>
     html, body, #root { min-height: 100%; margin: 0; padding: 0; }
@@ -125,6 +126,100 @@
 
     const fmtVnd = (n) => Number(n || 0).toLocaleString("vi-VN") + " đ";
     const fmtDate = (iso) => iso ? new Date(iso).toLocaleString("vi-VN") : "--";
+    const fmtRelativeTime = (iso) => {
+      if (!iso) return "--";
+      const diffMs = Date.now() - new Date(iso).getTime();
+      if (Number.isNaN(diffMs) || diffMs < 0) return "Vừa xong";
+      const mins = Math.floor(diffMs / 60000);
+      if (mins < 1) return "Vừa xong";
+      if (mins < 60) return `${mins} phút trước`;
+      const hrs = Math.floor(mins / 60);
+      if (hrs < 24) return `${hrs} giờ trước`;
+      const days = Math.floor(hrs / 24);
+      if (days === 1) return "Hôm qua";
+      if (days < 30) return `${days} ngày trước`;
+      const months = Math.floor(days / 30);
+      if (months < 12) return `${months} tháng trước`;
+      return `${Math.floor(months / 12)} năm trước`;
+    };
+    const fmtShortDateLabel = (ymd) => {
+      if (!ymd || !ymd.includes("-")) return ymd || "";
+      const [, m, d] = ymd.split("-");
+      return `${d}/${m}`;
+    };
+
+    const BROADCAST_PRESETS = [
+      {
+        key: "maint",
+        label: "🔧 Bảo trì",
+        title: "🔧 THÔNG BÁO BẢO TRÌ HỆ THỐNG",
+        content: "Hệ thống đang được bảo trì và nâng cấp để phục vụ quý khách ổn định hơn.\n⏳ Thời gian dự kiến hoàn tất: ...\n💡 Số dư ví & đơn hàng của quý khách được bảo toàn 100%. Cần hỗ trợ vui lòng nhắn @kim12ad."
+      },
+      {
+        key: "reopen",
+        label: "✅ Mở bán lại",
+        title: "✅ HỆ THỐNG ĐÃ HOẠT ĐỘNG TRỞ LẠI",
+        content: "Quá trình nâng cấp & bảo trì đã hoàn tất!\n⚡ Bot và Web Store đã hoạt động bình thường 24/7 — mời quý khách tiếp tục đặt đơn."
+      },
+      {
+        key: "promo",
+        label: "🔥 Khuyến mãi",
+        title: "🔥 CHƯƠNG TRÌNH KHUYẾN MÃI ĐẶC BIỆT",
+        content: "Shop đang áp dụng mức giá ưu đãi cực tốt cho nhiều gói AI & tài khoản chính chủ!\n✨ Số lượng có hạn — bấm Mở Cửa Hàng để xem chi tiết.\n🛟 Hỗ trợ nhanh: @kim12ad"
+      },
+      {
+        key: "restock",
+        label: "📦 Hàng mới về",
+        title: "📦 HÀNG MỚI ĐÃ VỀ KHO SẴN SÀNG",
+        content: "Kho vừa cập nhật & bổ sung số lượng lớn các sản phẩm HOT (Gemini Pro, ChatGPT, CapCut, Canva...).\n⚡ Giao dịch tự động 24/7, bảo hành đầy đủ!"
+      },
+      {
+        key: "event",
+        label: "🎉 Sự kiện",
+        title: "🎉 SỰ KIỆN TRI ÂN & QUÀ TẶNG KHÁCH HÀNG",
+        content: "Cảm ơn quý khách đã luôn tin tưởng và đồng hành cùng Shop!\n🎁 Tham gia ngay để nhận ưu đãi khi nạp ví & mời bạn bè cùng sử dụng dịch vụ."
+      },
+      {
+        key: "notice",
+        label: "⚠️ Lưu ý",
+        title: "⚠️ THÔNG BÁO LƯU Ý QUAN TRỌNG",
+        content: "Quý khách vui lòng đọc kỹ hướng dẫn trước khi kích hoạt để tránh lỗi phát sinh.\n🛟 Mọi thắc mắc vui lòng liên hệ trực tiếp Admin @kim12ad để được hỗ trợ."
+      }
+    ];
+
+    function ChartCanvas({ type, data, options, height = 260 }) {
+      const canvasRef = useRef(null);
+      const chartRef = useRef(null);
+
+      useEffect(() => {
+        if (!canvasRef.current || typeof window.Chart !== "function") return;
+        if (chartRef.current) {
+          chartRef.current.destroy();
+          chartRef.current = null;
+        }
+        chartRef.current = new window.Chart(canvasRef.current, {
+          type,
+          data,
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            ...(options || {})
+          }
+        });
+        return () => {
+          if (chartRef.current) {
+            chartRef.current.destroy();
+            chartRef.current = null;
+          }
+        };
+      }, [type, data, options]);
+
+      return (
+        <div style={{ position: "relative", height, width: "100%" }}>
+          <canvas ref={canvasRef} />
+        </div>
+      );
+    }
 
     const DEFAULT_TEMPLATE_FALLBACK =
       "✅ Đơn #{order_code} đã xong\n📦 {product_name}\n\n{items}";
@@ -609,7 +704,15 @@
 
       const [usersData, setUsersData] = useState({ summary: null, users: [], total: 0, page: 1 });
       const [userSearch, setUserSearch] = useState("");
+      const [userJoinedFrom, setUserJoinedFrom] = useState("");
+      const [userJoinedTo, setUserJoinedTo] = useState("");
       const [usersLoading, setUsersLoading] = useState(false);
+
+      const [analyticsData, setAnalyticsData] = useState(null);
+      const [analyticsLoading, setAnalyticsLoading] = useState(false);
+      const [analyticsRangeKey, setAnalyticsRangeKey] = useState("30d");
+      const [analyticsFrom, setAnalyticsFrom] = useState("");
+      const [analyticsTo, setAnalyticsTo] = useState("");
 
       // Action loading states
       const [syncingAll, setSyncingAll] = useState(false);
@@ -633,7 +736,7 @@
       const [deliveryForm, setDeliveryForm] = useState({ default_delivery_template: DEFAULT_TEMPLATE_FALLBACK, default_delivery_info_note: "", default_delivery_image_url: "" });
       const [ingestText, setIngestText] = useState("");
       const [ingestNotify, setIngestNotify] = useState(true);
-      const [broadcastForm, setBroadcastForm] = useState({ title: "", content: "" });
+      const [broadcastForm, setBroadcastForm] = useState({ title: "", content: "", image_url: "" });
       const [dmForm, setDmForm] = useState({ user_id: null, target: "", title: "", content: "", image_url: "", mirror_to_admin: true, sending: false });
       const [dmUserOptions, setDmUserOptions] = useState([]);
       const [dmSearching, setDmSearching] = useState(false);
@@ -777,9 +880,16 @@
         label: `${u.full_name}${u.username ? " (@" + u.username + ")" : ""} — ID: ${u.telegram_id}`
       });
 
-      const loadUsers = useCallback(async (page = 1, q = userSearch) => {
+      const loadUsers = useCallback(async (page = 1, q = userSearch, jFrom = userJoinedFrom, jTo = userJoinedTo) => {
         setUsersLoading(true);
-        const json = await apiFetch(`/api/v1/admin/users?page=${page}&per_page=15&search=${encodeURIComponent(q || "")}`);
+        const params = new URLSearchParams({
+          page: String(page),
+          per_page: "15",
+          search: q || ""
+        });
+        if (jFrom) params.set("joined_from", jFrom);
+        if (jTo) params.set("joined_to", jTo);
+        const json = await apiFetch(`/api/v1/admin/users?${params.toString()}`);
         setUsersLoading(false);
         if (json.success) {
           const list = json.data.users || [];
@@ -795,7 +905,35 @@
             return Array.from(merged.values());
           });
         }
-      }, [userSearch]);
+      }, [userSearch, userJoinedFrom, userJoinedTo]);
+
+      const loadAnalytics = useCallback(async (opts = {}) => {
+        setAnalyticsLoading(true);
+        const mode = opts.rangeKey ?? analyticsRangeKey;
+        const params = new URLSearchParams();
+        if (mode === "custom") {
+          const f = opts.from ?? analyticsFrom;
+          const t = opts.to ?? analyticsTo;
+          if (f) params.set("from", f);
+          if (t) params.set("to", t);
+        } else if (mode === "all") {
+          params.set("days", "0");
+        } else {
+          const dNum = Number(String(mode).replace("d", "")) || 30;
+          params.set("days", String(dNum));
+        }
+        const json = await apiFetch(`/api/v1/admin/analytics?${params.toString()}`);
+        setAnalyticsLoading(false);
+        if (json.success && json.data) {
+          setAnalyticsData(json.data);
+          if (!opts.keepCustomInputs) {
+            setAnalyticsFrom(json.data.from || "");
+            setAnalyticsTo(json.data.to || "");
+          }
+        } else if (!json.success) {
+          message.error(json.message || "Không tải được dữ liệu thống kê.");
+        }
+      }, [analyticsRangeKey, analyticsFrom, analyticsTo]);
 
       const pollPendingCount = useCallback(async () => {
         const json = await apiFetch("/api/v1/admin/orders?page=1&per_page=1&status=PENDING");
@@ -808,11 +946,12 @@
 
       useEffect(() => {
         loadSettings();
+        loadAnalytics({ rangeKey: "30d" });
         loadS1Orders("PENDING");
         loadPartnerOrders();
         loadPlans();
         loadPartnerProducts();
-        loadUsers(1, "");
+        loadUsers(1, "", "", "");
         loadBotStatus();
         loadSmmInfo(false);
         loadS2Balance(false);
@@ -972,7 +1111,7 @@
         loadPartnerProducts();
       };
 
-      // Open Complete / Fulfill Order modal with Live Telegram Preview
+      // Open Complete / Fulfill Order modal with Live Telegram Preview & Delivery Flags
       const openCompleteModal = (kind, order) => {
         const prodTpl = kind === "s1" ? (order.plan_delivery_template || "") : (order.product_delivery_template || "");
         const prodInfo = kind === "s1" ? (order.plan_delivery_info_note || "") : (order.product_delivery_info_note || "");
@@ -987,7 +1126,9 @@
             adminNote: "Đã kích hoạt thành công!",
             delivery_template: prodTpl,
             delivery_info_note: prodInfo,
-            delivery_image_url: prodImg
+            delivery_image_url: prodImg,
+            notify_customer: true,
+            use_format: true
           }
         });
       };
@@ -995,8 +1136,13 @@
       const submitCompleteModal = async () => {
         const { kind, order, state: st } = completeModal;
         if (!order) return;
-        if (kind === "partner" && !st.deliveredText?.trim()) {
-          return message.warning("Vui lòng nhập nội dung tài khoản / key bàn giao cho khách!");
+        const notifyCustomer = st.notify_customer !== false;
+        const useFormat = st.use_format !== false;
+        const hasDeliveredText = !!(st.deliveredText || "").trim();
+        const hasImageUrl = !!(st.delivery_image_url || "").trim();
+
+        if (kind === "partner" && notifyCustomer && !hasDeliveredText && !hasImageUrl) {
+          return message.warning("Vui lòng nhập nội dung tài khoản / key bàn giao hoặc chọn ảnh đính kèm cho khách!");
         }
         setCompleteModal((prev) => ({ ...prev, saving: true }));
         let json;
@@ -1008,17 +1154,21 @@
               delivered_items: st.deliveredText?.trim() || null,
               delivery_template: st.delivery_template?.trim() || null,
               delivery_info_note: st.delivery_info_note?.trim() || null,
-              delivery_image_url: st.delivery_image_url?.trim() || null
+              delivery_image_url: st.delivery_image_url?.trim() || null,
+              use_format: useFormat,
+              notify_customer: notifyCustomer
             })
           });
         } else {
           json = await apiFetch(`/api/v1/admin/partner-shop/orders/${order.id}/complete`, {
             method: "POST",
             body: JSON.stringify({
-              delivered_text: st.deliveredText.trim(),
+              delivered_text: (st.deliveredText || "").trim(),
               delivery_template: st.delivery_template?.trim() || null,
               delivery_info_note: st.delivery_info_note?.trim() || null,
-              delivery_image_url: st.delivery_image_url?.trim() || null
+              delivery_image_url: st.delivery_image_url?.trim() || null,
+              use_format: useFormat,
+              notify_customer: notifyCustomer
             })
           });
         }
@@ -1028,6 +1178,7 @@
           setCompleteModal({ open: false, kind: "s1", order: null, saving: false, state: {} });
           loadS1Orders();
           loadPartnerOrders();
+          loadAnalytics({ keepCustomInputs: true });
         }
       };
 
@@ -1327,15 +1478,19 @@
       };
 
       const sendBroadcast = async () => {
-        if (!broadcastForm.title.trim() || !broadcastForm.content.trim()) {
-          return message.warning("Vui lòng nhập tiêu đề và nội dung thông báo!");
+        if (!broadcastForm.content.trim() && !broadcastForm.image_url?.trim()) {
+          return message.warning("Vui lòng nhập nội dung thông báo hoặc chọn ảnh đính kèm!");
         }
         const json = await apiFetch("/api/v1/admin/broadcast", {
           method: "POST",
-          body: JSON.stringify(broadcastForm)
+          body: JSON.stringify({
+            title: broadcastForm.title?.trim() || null,
+            content: broadcastForm.content.trim(),
+            image_url: broadcastForm.image_url?.trim() || null
+          })
         });
         json.success ? message.success(json.message) : message.error(json.message);
-        if (json.success) setBroadcastForm({ title: "", content: "" });
+        if (json.success) setBroadcastForm({ title: "", content: "", image_url: "" });
       };
 
       const searchDmUsers = async (q) => {
@@ -1430,13 +1585,143 @@
         });
       }, [partnerProducts, ppFilterSrv, ppFilterCat, ppFilterStock, ppSearch]);
 
+      const analyticsChartConfigs = useMemo(() => {
+        const daily = analyticsData?.daily || [];
+        const labels = daily.map((d) => fmtShortDateLabel(d.date));
+        const gridColor = darkMode ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)";
+        const tickColor = darkMode ? "rgba(255,255,255,0.68)" : "rgba(0,0,0,0.62)";
+        const sum = analyticsData?.summary || {};
+
+        const revenueData = {
+          labels,
+          datasets: [
+            {
+              type: "bar",
+              label: "Doanh thu (đ)",
+              data: daily.map((d) => d.revenue_vnd),
+              backgroundColor: "rgba(22, 119, 255, 0.72)",
+              borderRadius: 6,
+              maxBarThickness: 28
+            },
+            {
+              type: "line",
+              label: "Tiền nạp VietQR (đ)",
+              data: daily.map((d) => d.deposits_vnd),
+              borderColor: "#10b981",
+              backgroundColor: "rgba(16, 185, 129, 0.14)",
+              tension: 0.35,
+              borderWidth: 2.5,
+              pointRadius: daily.length > 45 ? 0 : 3
+            },
+            {
+              type: "line",
+              label: "Lợi nhuận ước tính (đ)",
+              data: daily.map((d) => d.profit_vnd),
+              borderColor: "#f59e0b",
+              backgroundColor: "rgba(245, 158, 11, 0.12)",
+              tension: 0.35,
+              borderWidth: 2,
+              borderDash: [4, 4],
+              pointRadius: daily.length > 45 ? 0 : 2.5
+            }
+          ]
+        };
+
+        const revenueOptions = {
+          interaction: { mode: "index", intersect: false },
+          plugins: {
+            legend: { labels: { color: tickColor } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => `${ctx.dataset.label}: ${fmtVnd(ctx.parsed.y)}`
+              }
+            }
+          },
+          scales: {
+            x: { grid: { display: false }, ticks: { color: tickColor, maxTicksLimit: 12 } },
+            y: {
+              beginAtZero: true,
+              grid: { color: gridColor },
+              ticks: {
+                color: tickColor,
+                callback: (v) => v >= 1000000 ? `${(v / 1000000).toFixed(1)}M` : (v >= 1000 ? `${Math.round(v / 1000)}k` : v)
+              }
+            }
+          }
+        };
+
+        const growthData = {
+          labels,
+          datasets: [
+            {
+              type: "line",
+              label: "Người dùng mới (Join)",
+              data: daily.map((d) => d.new_users_count),
+              borderColor: "#8b5cf6",
+              backgroundColor: "rgba(139, 92, 246, 0.18)",
+              fill: true,
+              tension: 0.35,
+              borderWidth: 2.5,
+              pointRadius: daily.length > 45 ? 0 : 3
+            },
+            {
+              type: "bar",
+              label: "Đơn hàng phát sinh",
+              data: daily.map((d) => d.orders_count),
+              backgroundColor: "rgba(6, 182, 212, 0.65)",
+              borderRadius: 6,
+              maxBarThickness: 24
+            }
+          ]
+        };
+
+        const growthOptions = {
+          interaction: { mode: "index", intersect: false },
+          plugins: { legend: { labels: { color: tickColor } } },
+          scales: {
+            x: { grid: { display: false }, ticks: { color: tickColor, maxTicksLimit: 12 } },
+            y: { beginAtZero: true, grid: { color: gridColor }, ticks: { color: tickColor, precision: 0 } }
+          }
+        };
+
+        const serverBreakdownData = {
+          labels: ["Server 1 (Chính chủ)", "Server 2 (Kho API)", "Server 3 (Tài khoản/Key)"],
+          datasets: [
+            {
+              data: [
+                sum.s1_revenue_vnd || 0,
+                sum.s2_revenue_vnd || 0,
+                sum.s3_revenue_vnd || 0
+              ],
+              backgroundColor: ["#1677ff", "#06b6d4", "#f59e0b"],
+              borderWidth: 0
+            }
+          ]
+        };
+
+        const serverBreakdownOptions = {
+          cutout: "62%",
+          plugins: {
+            legend: { position: "bottom", labels: { color: tickColor, padding: 14 } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => `${ctx.label}: ${fmtVnd(ctx.parsed)}`
+              }
+            }
+          }
+        };
+
+        return { revenueData, revenueOptions, growthData, growthOptions, serverBreakdownData, serverBreakdownOptions };
+      }, [analyticsData, darkMode]);
+
       const menuItems = [
+        { key: "analytics", icon: ic("AreaChartOutlined"), label: "Thống kê & Biểu đồ" },
         {
           key: "orders",
           icon: ic("ShoppingCartOutlined"),
           label: (
             <Space size={8}>
-              <span>Đơn hàng &amp; Tổng quan</span>
+              <span>Đơn hàng &amp; Xử lý</span>
               {pendingS1Count > 0 && <Badge count={pendingS1Count} size="small" />}
             </Space>
           )
@@ -1787,9 +2072,20 @@
             </div>
           )
         },
+        {
+          title: "Thời gian tham gia",
+          key: "created_at",
+          width: 175,
+          render: (_, u) => (
+            <div>
+              <div style={{ fontSize: 12.5 }}>{fmtDate(u.created_at)}</div>
+              <Tag color="geekblue" style={{ marginTop: 3, fontSize: 11 }}>{fmtRelativeTime(u.created_at)}</Tag>
+            </div>
+          )
+        },
         { title: "Số dư ví", dataIndex: "balance_vnd", width: 130, render: (v) => <Text strong style={{ color: "#10b981" }}>{fmtVnd(v)}</Text> },
         { title: "Tổng đã nạp", dataIndex: "total_deposited_vnd", width: 130, render: (v) => fmtVnd(v) },
-        { title: "Số đơn", dataIndex: "order_count", width: 85 },
+        { title: "Số đơn", dataIndex: "orders_count", width: 85 },
         {
           title: "Thao tác",
           key: "act",
@@ -1959,6 +2255,301 @@
                     </Card>
                   </Col>
                 </Row>
+
+                {/* PANE 0: ANALYTICS & CHARTS */}
+                {activeNav === "analytics" && (
+                  <Space direction="vertical" size={16} style={{ width: "100%" }}>
+                    <Card
+                      size="small"
+                      title={
+                        <Space>
+                          {ic("AreaChartOutlined")}
+                          <span>Tổng quan Doanh thu, Nạp tiền &amp; Tăng trưởng Khách hàng</span>
+                          {analyticsData?.from && (
+                            <Tag color="processing">
+                              {analyticsData.from} → {analyticsData.to}
+                            </Tag>
+                          )}
+                        </Space>
+                      }
+                      extra={
+                        <Button
+                          icon={ic("ReloadOutlined")}
+                          loading={analyticsLoading}
+                          onClick={() => loadAnalytics({ keepCustomInputs: true })}
+                        >
+                          Làm mới
+                        </Button>
+                      }
+                    >
+                      <Space wrap size={8} style={{ width: "100%", justifyContent: "space-between" }}>
+                        <Space wrap size={6}>
+                          {[
+                            { k: "1d", label: "Hôm nay" },
+                            { k: "7d", label: "7 ngày" },
+                            { k: "14d", label: "14 ngày" },
+                            { k: "30d", label: "30 ngày" },
+                            { k: "90d", label: "90 ngày" },
+                            { k: "all", label: "Toàn thời gian" }
+                          ].map((p) => (
+                            <Button
+                              key={p.k}
+                              size="small"
+                              type={analyticsRangeKey === p.k ? "primary" : "default"}
+                              onClick={() => {
+                                setAnalyticsRangeKey(p.k);
+                                loadAnalytics({ rangeKey: p.k });
+                              }}
+                            >
+                              {p.label}
+                            </Button>
+                          ))}
+                        </Space>
+                        <Space wrap size={6}>
+                          <Text type="secondary" style={{ fontSize: 12 }}>Từ ngày:</Text>
+                          <input
+                            type="date"
+                            value={analyticsFrom}
+                            onChange={(e) => setAnalyticsFrom(e.target.value)}
+                            style={{
+                              padding: "3px 8px",
+                              borderRadius: 6,
+                              border: darkMode ? "1px solid #424242" : "1px solid #d9d9d9",
+                              background: darkMode ? "#1f1f1f" : "#ffffff",
+                              color: darkMode ? "#ffffff" : "#111827",
+                              fontSize: 12.5
+                            }}
+                          />
+                          <Text type="secondary" style={{ fontSize: 12 }}>Đến:</Text>
+                          <input
+                            type="date"
+                            value={analyticsTo}
+                            onChange={(e) => setAnalyticsTo(e.target.value)}
+                            style={{
+                              padding: "3px 8px",
+                              borderRadius: 6,
+                              border: darkMode ? "1px solid #424242" : "1px solid #d9d9d9",
+                              background: darkMode ? "#1f1f1f" : "#ffffff",
+                              color: darkMode ? "#ffffff" : "#111827",
+                              fontSize: 12.5
+                            }}
+                          />
+                          <Button
+                            size="small"
+                            type={analyticsRangeKey === "custom" ? "primary" : "default"}
+                            icon={ic("CalendarOutlined")}
+                            onClick={() => {
+                              setAnalyticsRangeKey("custom");
+                              loadAnalytics({ rangeKey: "custom", from: analyticsFrom, to: analyticsTo, keepCustomInputs: true });
+                            }}
+                          >
+                            Lọc theo ngày
+                          </Button>
+                        </Space>
+                      </Space>
+                    </Card>
+
+                    <Spin spinning={analyticsLoading && !analyticsData}>
+                      <Row gutter={[12, 12]}>
+                        <Col xs={12} sm={12} md={8} lg={4}>
+                          <Card size="small">
+                            <Statistic
+                              title="Doanh thu kỳ"
+                              value={fmtVnd(analyticsData?.summary?.total_revenue_vnd ?? 0)}
+                              valueStyle={{ fontSize: 17, color: "#1677ff" }}
+                            />
+                            <div style={{ fontSize: 11.5, opacity: 0.72, marginTop: 4 }}>
+                              {analyticsData?.summary?.completed_orders ?? 0} đơn hoàn tất
+                            </div>
+                          </Card>
+                        </Col>
+                        <Col xs={12} sm={12} md={8} lg={4}>
+                          <Card size="small">
+                            <Statistic
+                              title="Lợi nhuận ước tính"
+                              value={fmtVnd(analyticsData?.summary?.total_profit_vnd ?? 0)}
+                              valueStyle={{ fontSize: 17, color: "#f59e0b" }}
+                            />
+                            <div style={{ fontSize: 11.5, opacity: 0.72, marginTop: 4 }}>
+                              S1 + Biên lời S2/S3
+                            </div>
+                          </Card>
+                        </Col>
+                        <Col xs={12} sm={12} md={8} lg={4}>
+                          <Card size="small">
+                            <Statistic
+                              title="Tiền nạp VietQR"
+                              value={fmtVnd(analyticsData?.summary?.total_deposits_vnd ?? 0)}
+                              valueStyle={{ fontSize: 17, color: "#10b981" }}
+                            />
+                            <div style={{ fontSize: 11.5, opacity: 0.72, marginTop: 4 }}>
+                              {analyticsData?.summary?.deposits_count ?? 0} giao dịch thành công
+                            </div>
+                          </Card>
+                        </Col>
+                        <Col xs={12} sm={12} md={8} lg={4}>
+                          <Card size="small">
+                            <Statistic
+                              title="Tổng đơn trong kỳ"
+                              value={analyticsData?.summary?.total_orders ?? 0}
+                              valueStyle={{ fontSize: 17 }}
+                            />
+                            <div style={{ fontSize: 11.5, opacity: 0.72, marginTop: 4 }}>
+                              Chờ: {analyticsData?.summary?.pending_orders ?? 0} • Hoàn: {analyticsData?.summary?.refunded_orders ?? 0}
+                            </div>
+                          </Card>
+                        </Col>
+                        <Col xs={12} sm={12} md={8} lg={4}>
+                          <Card size="small">
+                            <Statistic
+                              title="Người dùng mới (Join)"
+                              value={analyticsData?.summary?.new_users_count ?? 0}
+                              valueStyle={{ fontSize: 17, color: "#8b5cf6" }}
+                            />
+                            <div style={{ fontSize: 11.5, opacity: 0.72, marginTop: 4 }}>
+                              Tổng toàn hệ thống: {analyticsData?.summary?.total_users_all_time ?? 0}
+                            </div>
+                          </Card>
+                        </Col>
+                        <Col xs={12} sm={12} md={8} lg={4}>
+                          <Card size="small">
+                            <Statistic
+                              title="Khách phát sinh mua"
+                              value={analyticsData?.summary?.active_buyers_count ?? 0}
+                              valueStyle={{ fontSize: 17, color: "#06b6d4" }}
+                            />
+                            <div style={{ fontSize: 11.5, opacity: 0.72, marginTop: 4 }}>
+                              Tài khoản có đơn trong kỳ
+                            </div>
+                          </Card>
+                        </Col>
+                      </Row>
+
+                      <Row gutter={[16, 16]} style={{ marginTop: 14 }}>
+                        <Col xs={24} lg={15}>
+                          <Card title="Biểu đồ Doanh thu, Tiền nạp &amp; Lợi nhuận theo ngày">
+                            {(analyticsData?.daily || []).length ? (
+                              <ChartCanvas
+                                type="bar"
+                                data={analyticsChartConfigs.revenueData}
+                                options={analyticsChartConfigs.revenueOptions}
+                                height={280}
+                              />
+                            ) : <Empty description="Chưa có dữ liệu biểu đồ trong khoảng thời gian này" />}
+                          </Card>
+                        </Col>
+                        <Col xs={24} lg={9}>
+                          <Card title="Tỷ trọng Doanh thu theo Server">
+                            {(analyticsData?.summary?.total_revenue_vnd ?? 0) > 0 ? (
+                              <ChartCanvas
+                                type="doughnut"
+                                data={analyticsChartConfigs.serverBreakdownData}
+                                options={analyticsChartConfigs.serverBreakdownOptions}
+                                height={280}
+                              />
+                            ) : <Empty description="Chưa phát sinh doanh thu hoàn tất trong kỳ" />}
+                          </Card>
+                        </Col>
+                      </Row>
+
+                      <Row gutter={[16, 16]} style={{ marginTop: 14 }}>
+                        <Col xs={24} lg={13}>
+                          <Card title="Biểu đồ Người dùng mới (Join) &amp; Đơn hàng theo ngày">
+                            {(analyticsData?.daily || []).length ? (
+                              <ChartCanvas
+                                type="bar"
+                                data={analyticsChartConfigs.growthData}
+                                options={analyticsChartConfigs.growthOptions}
+                                height={260}
+                              />
+                            ) : <Empty description="Chưa có dữ liệu tăng trưởng trong khoảng thời gian này" />}
+                          </Card>
+                        </Col>
+                        <Col xs={24} lg={11}>
+                          <Card title="Top sản phẩm bán chạy trong kỳ">
+                            <Table
+                              size="small"
+                              rowKey={(r) => `${r.server_label}-${r.product_name}`}
+                              pagination={false}
+                              dataSource={analyticsData?.top_products || []}
+                              scroll={{ x: "max-content" }}
+                              locale={{ emptyText: "Chưa có sản phẩm bán trong kỳ" }}
+                              columns={[
+                                {
+                                  title: "Sản phẩm",
+                                  key: "product_name",
+                                  render: (_, r) => (
+                                    <Space size={6}>
+                                      <BrandBadge name={r.product_name} size={20} />
+                                      <div>
+                                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>{r.product_name}</div>
+                                        <Tag color={r.server_label === "Server 1" ? "blue" : (r.server_label === "Server 2" ? "cyan" : "orange")} style={{ fontSize: 10.5 }}>
+                                          {r.server_label}
+                                        </Tag>
+                                      </div>
+                                    </Space>
+                                  )
+                                },
+                                { title: "SL", dataIndex: "quantity_sold", width: 55 },
+                                { title: "Doanh thu", dataIndex: "revenue_vnd", width: 110, render: (v) => <Text strong style={{ color: "#1677ff" }}>{fmtVnd(v)}</Text> }
+                              ]}
+                            />
+                          </Card>
+                        </Col>
+                      </Row>
+
+                      <Card
+                        style={{ marginTop: 14 }}
+                        title={<Space>{ic("ClockCircleOutlined")}<span>Khách hàng mới tham gia (Join) trong kỳ</span></Space>}
+                      >
+                        <Table
+                          size="small"
+                          rowKey="id"
+                          pagination={false}
+                          dataSource={analyticsData?.recent_users || []}
+                          scroll={{ x: "max-content" }}
+                          locale={{ emptyText: "Không có khách hàng mới tham gia trong khoảng thời gian đã chọn" }}
+                          columns={[
+                            {
+                              title: "Khách hàng",
+                              key: "name",
+                              render: (_, u) => (
+                                <div>
+                                  <Text strong>{u.full_name}</Text>
+                                  <div style={{ fontSize: 12, opacity: 0.72 }}>
+                                    {u.telegram_id > 0 ? `TG ID: ${u.telegram_id}` : `Web: ${u.email || ""}`}
+                                    {u.username ? ` • @${u.username}` : ""}
+                                  </div>
+                                </div>
+                              )
+                            },
+                            {
+                              title: "Thời gian tham gia (Join)",
+                              key: "joined",
+                              width: 210,
+                              render: (_, u) => (
+                                <Space size={6} wrap>
+                                  <span>{fmtDate(u.created_at)}</span>
+                                  <Tag color="purple">{fmtRelativeTime(u.created_at)}</Tag>
+                                </Space>
+                              )
+                            },
+                            { title: "Số dư / Đã nạp", key: "bal", width: 170, render: (_, u) => <span><Text strong style={{ color: "#10b981" }}>{fmtVnd(u.balance_vnd)}</Text> / {fmtVnd(u.total_deposited_vnd)}</span> },
+                            { title: "Số đơn", dataIndex: "orders_count", width: 75 },
+                            {
+                              title: "Thao tác",
+                              key: "act",
+                              width: 110,
+                              render: (_, u) => u.telegram_id > 0
+                                ? <Button size="small" icon={ic("MessageOutlined")} onClick={() => openDmModal(u)}>Nhắn tin</Button>
+                                : <Tag>Web</Tag>
+                            }
+                          ]}
+                        />
+                      </Card>
+                    </Spin>
+                  </Space>
+                )}
 
                 {/* PANE 1: ORDERS */}
                 {activeNav === "orders" && (
@@ -2325,16 +2916,66 @@
                     <Card
                       title="Danh sách Khách hàng & Ví"
                       extra={
-                        <Space wrap>
+                        <Space wrap size={8}>
                           <Input.Search
                             placeholder="Tìm tên, Telegram ID, @username, email..."
                             value={userSearch}
                             onChange={(e) => setUserSearch(e.target.value)}
-                            onSearch={(v) => loadUsers(1, v)}
-                            style={{ width: screens.sm ? 280 : "100%" }}
+                            onSearch={(v) => loadUsers(1, v, userJoinedFrom, userJoinedTo)}
+                            style={{ width: screens.sm ? 240 : "100%" }}
                             allowClear
                           />
-                          <Button icon={ic("ReloadOutlined")} onClick={() => loadUsers(usersData.page, userSearch)}>Tải lại</Button>
+                          <Space size={4}>
+                            <Text type="secondary" style={{ fontSize: 12 }}>Join từ:</Text>
+                            <input
+                              type="date"
+                              value={userJoinedFrom}
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                setUserJoinedFrom(v);
+                                loadUsers(1, userSearch, v, userJoinedTo);
+                              }}
+                              style={{
+                                padding: "3px 7px",
+                                borderRadius: 6,
+                                border: darkMode ? "1px solid #424242" : "1px solid #d9d9d9",
+                                background: darkMode ? "#1f1f1f" : "#ffffff",
+                                color: darkMode ? "#ffffff" : "#111827",
+                                fontSize: 12
+                              }}
+                            />
+                            <Text type="secondary" style={{ fontSize: 12 }}>đến:</Text>
+                            <input
+                              type="date"
+                              value={userJoinedTo}
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                setUserJoinedTo(v);
+                                loadUsers(1, userSearch, userJoinedFrom, v);
+                              }}
+                              style={{
+                                padding: "3px 7px",
+                                borderRadius: 6,
+                                border: darkMode ? "1px solid #424242" : "1px solid #d9d9d9",
+                                background: darkMode ? "#1f1f1f" : "#ffffff",
+                                color: darkMode ? "#ffffff" : "#111827",
+                                fontSize: 12
+                              }}
+                            />
+                            {(userJoinedFrom || userJoinedTo) && (
+                              <Button
+                                size="small"
+                                onClick={() => {
+                                  setUserJoinedFrom("");
+                                  setUserJoinedTo("");
+                                  loadUsers(1, userSearch, "", "");
+                                }}
+                              >
+                                Xóa ngày
+                              </Button>
+                            )}
+                          </Space>
+                          <Button icon={ic("ReloadOutlined")} onClick={() => loadUsers(usersData.page, userSearch, userJoinedFrom, userJoinedTo)}>Tải lại</Button>
                         </Space>
                       }
                     >
@@ -2348,7 +2989,7 @@
                           current: usersData.page,
                           pageSize: 15,
                           total: usersData.total,
-                          onChange: (p) => loadUsers(p, userSearch)
+                          onChange: (p) => loadUsers(p, userSearch, userJoinedFrom, userJoinedTo)
                         }}
                       />
                     </Card>
@@ -2583,12 +3224,55 @@
                               <Col xs={24} lg={14}>
                                 <Space direction="vertical" size={12} style={{ width: "100%" }}>
                                   <div>
-                                    <div style={{ marginBottom: 6, fontWeight: 600 }}>Tiêu đề thông báo</div>
-                                    <Input value={broadcastForm.title} onChange={(e) => setBroadcastForm({ ...broadcastForm, title: e.target.value })} placeholder="VD: 🔧 Bảo trì hệ thống hoặc 🔥 Khuyến mãi mới" />
+                                    <div style={{ marginBottom: 6, fontWeight: 600 }}>Chọn nhanh Tiêu đề &amp; Nội dung mẫu</div>
+                                    <Space wrap size={6}>
+                                      {BROADCAST_PRESETS.map((pr) => (
+                                        <Button
+                                          key={pr.key}
+                                          size="small"
+                                          type={broadcastForm.title === pr.title ? "primary" : "default"}
+                                          onClick={() => setBroadcastForm((p) => ({
+                                            ...p,
+                                            title: pr.title,
+                                            content: pr.content
+                                          }))}
+                                        >
+                                          {pr.label}
+                                        </Button>
+                                      ))}
+                                      <Button
+                                        size="small"
+                                        type="dashed"
+                                        onClick={() => setBroadcastForm({ title: "", content: "", image_url: broadcastForm.image_url || "" })}
+                                      >
+                                        Xóa mẫu
+                                      </Button>
+                                    </Space>
+                                  </div>
+                                  <div>
+                                    <div style={{ marginBottom: 6, fontWeight: 600 }}>Tiêu đề thông báo (tùy chọn)</div>
+                                    <Input
+                                      value={broadcastForm.title}
+                                      onChange={(e) => setBroadcastForm({ ...broadcastForm, title: e.target.value })}
+                                      placeholder="VD: 🔧 Bảo trì hệ thống hoặc 🔥 Khuyến mãi mới"
+                                      allowClear
+                                    />
                                   </div>
                                   <div>
                                     <div style={{ marginBottom: 6, fontWeight: 600 }}>Nội dung chi tiết</div>
-                                    <Input.TextArea rows={6} value={broadcastForm.content} onChange={(e) => setBroadcastForm({ ...broadcastForm, content: e.target.value })} placeholder="Nhập nội dung gửi tới tất cả khách..." />
+                                    <Input.TextArea
+                                      rows={6}
+                                      value={broadcastForm.content}
+                                      onChange={(e) => setBroadcastForm({ ...broadcastForm, content: e.target.value })}
+                                      placeholder="Nhập nội dung gửi tới tất cả khách (hoặc chọn mẫu ở trên rồi chỉnh lại)..."
+                                    />
+                                  </div>
+                                  <div>
+                                    <div style={{ marginBottom: 6, fontWeight: 600 }}>Ảnh đính kèm gửi kèm thông báo (tùy chọn)</div>
+                                    <AssetImagePicker
+                                      value={broadcastForm.image_url}
+                                      onChange={(v) => setBroadcastForm({ ...broadcastForm, image_url: v })}
+                                    />
                                   </div>
                                   <Popconfirm title="Xác nhận gửi thông báo tới toàn bộ khách Telegram hoạt động?" onConfirm={sendBroadcast}>
                                     <Button type="primary" danger icon={ic("SendOutlined")}>Gửi thông báo hàng loạt</Button>
@@ -2597,10 +3281,25 @@
                               </Col>
                               <Col xs={24} lg={10}>
                                 <div className={`tg-wall ${darkMode ? "dark" : ""}`}>
+                                  <div style={{ fontSize: 12, color: "rgba(255,255,255,0.88)", marginBottom: 8, fontWeight: 600 }}>
+                                    Xem trước thông báo gửi toàn bộ khách hàng:
+                                  </div>
                                   <div className="tg-bubble">
-                                    <strong>{broadcastForm.title || "Tiêu đề thông báo"}</strong>
-                                    {"\n══════════════════════════\n\n"}
-                                    {broadcastForm.content || "Nội dung thông báo sẽ hiển thị tại đây..."}
+                                    {broadcastForm.image_url?.trim() && (
+                                      <img
+                                        src={broadcastForm.image_url.trim()}
+                                        alt="Broadcast preview"
+                                        className="tg-photo"
+                                        onError={(e) => { e.currentTarget.style.display = "none"; }}
+                                      />
+                                    )}
+                                    {broadcastForm.title?.trim() && (
+                                      <>
+                                        <strong>{broadcastForm.title.trim()}</strong>
+                                        {"\n────────────────────\n\n"}
+                                      </>
+                                    )}
+                                    {broadcastForm.content?.trim() || (!broadcastForm.image_url?.trim() ? "Nội dung thông báo sẽ hiển thị tại đây..." : "")}
                                   </div>
                                 </div>
                               </Col>
@@ -3131,16 +3830,22 @@
             )}
           </Modal>
 
-          {/* COMPLETE & DELIVER ORDER MODAL (with Format + Image + Live Telegram Preview) */}
+          {/* COMPLETE & DELIVER ORDER MODAL (with Format / Raw / Notify toggles + Image + Live Telegram Preview) */}
           <Modal
             open={completeModal.open}
             title={`Hoàn tất & Giao hàng — #${completeModal.order?.order_code || ""}`}
             onCancel={() => setCompleteModal({ open: false, kind: "s1", order: null, saving: false, state: {} })}
             onOk={submitCompleteModal}
             confirmLoading={completeModal.saving}
-            okText="Hoàn tất & Gửi Telegram (Khách + Admin)"
+            okText={
+              completeModal.state.notify_customer === false
+                ? "Hoàn tất đơn (Không gửi Telegram)"
+                : (completeModal.state.use_format === false
+                  ? "Hoàn tất & Gửi trực tiếp (Khách + Admin)"
+                  : "Hoàn tất & Gửi Telegram (Khách + Admin)")
+            }
             cancelText="Hủy"
-            width={screens.md ? 860 : "95vw"}
+            width={screens.md ? 880 : "95vw"}
             styles={{ body: { maxHeight: "76vh", overflowY: "auto" } }}
           >
             {completeModal.order && (
@@ -3154,11 +3859,48 @@
                         ? (completeModal.order.customer_input_decrypted || completeModal.order.customer_email || "")
                         : (completeModal.order.credentials_formatted || "")}
                     />
+                    <Card size="small" style={{ borderStyle: "dashed" }}>
+                      <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                          <div>
+                            <Text strong>Thông báo Telegram cho khách hàng</Text>
+                            <div style={{ fontSize: 11.5, opacity: 0.72 }}>
+                              Tắt nếu chỉ muốn đánh dấu hoàn tất đơn trên hệ thống mà không nhắn khách
+                            </div>
+                          </div>
+                          <Switch
+                            checked={completeModal.state.notify_customer !== false}
+                            onChange={(checked) => setCompleteModal((p) => ({
+                              ...p,
+                              state: { ...p.state, notify_customer: checked }
+                            }))}
+                          />
+                        </div>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, opacity: completeModal.state.notify_customer === false ? 0.45 : 1 }}>
+                          <div>
+                            <Text strong>Giao theo Format mẫu (Tin nhắn 1 + Tin nhắn 2)</Text>
+                            <div style={{ fontSize: 11.5, opacity: 0.72 }}>
+                              Bật để bọc theo mẫu chuẩn; tắt để gửi thẳng nội dung bạn nhập ở dưới
+                            </div>
+                          </div>
+                          <Switch
+                            disabled={completeModal.state.notify_customer === false}
+                            checked={completeModal.state.use_format !== false}
+                            onChange={(checked) => setCompleteModal((p) => ({
+                              ...p,
+                              state: { ...p.state, use_format: checked }
+                            }))}
+                          />
+                        </div>
+                      </Space>
+                    </Card>
                     <div>
                       <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                        {completeModal.kind === "partner"
-                          ? "Nội dung Tài khoản / Key / Kết quả bàn giao (mỗi dòng 1 mục) *"
-                          : "Dòng Key / Link / Tài khoản bàn giao cho {items} (tùy chọn)"}
+                        {completeModal.state.use_format === false
+                          ? "Nội dung gửi trực tiếp tới khách"
+                          : (completeModal.kind === "partner"
+                            ? `Nội dung Tài khoản / Key / Kết quả bàn giao ${completeModal.state.notify_customer === false ? "(tùy chọn)" : "*"}`
+                            : "Dòng Key / Link / Tài khoản bàn giao cho {items} (tùy chọn)")}
                       </div>
                       <Input.TextArea
                         rows={3}
@@ -3176,24 +3918,28 @@
                         />
                       </div>
                     )}
-                    <div>
-                      <div style={{ fontWeight: 600, marginBottom: 4 }}>Mẫu Tin nhắn 1 gửi lần này (để trống = dùng mặc định)</div>
-                      <Input.TextArea
-                        rows={3}
-                        value={completeModal.state.delivery_template}
-                        onChange={(e) => setCompleteModal((p) => ({ ...p, state: { ...p.state, delivery_template: e.target.value } }))}
-                        placeholder={settings?.default_delivery_template || DEFAULT_TEMPLATE_FALLBACK}
-                      />
-                    </div>
-                    <div>
-                      <div style={{ fontWeight: 600, marginBottom: 4 }}>Mẫu Tin nhắn 2 — 📋 Thông tin / Hướng dẫn gửi kèm</div>
-                      <Input.TextArea
-                        rows={3}
-                        value={completeModal.state.delivery_info_note}
-                        onChange={(e) => setCompleteModal((p) => ({ ...p, state: { ...p.state, delivery_info_note: e.target.value } }))}
-                        placeholder="Bảo hành 24h, hướng dẫn đăng nhập..."
-                      />
-                    </div>
+                    {completeModal.state.notify_customer !== false && completeModal.state.use_format !== false && (
+                      <>
+                        <div>
+                          <div style={{ fontWeight: 600, marginBottom: 4 }}>Mẫu Tin nhắn 1 gửi lần này (để trống = dùng mặc định)</div>
+                          <Input.TextArea
+                            rows={3}
+                            value={completeModal.state.delivery_template}
+                            onChange={(e) => setCompleteModal((p) => ({ ...p, state: { ...p.state, delivery_template: e.target.value } }))}
+                            placeholder={settings?.default_delivery_template || DEFAULT_TEMPLATE_FALLBACK}
+                          />
+                        </div>
+                        <div>
+                          <div style={{ fontWeight: 600, marginBottom: 4 }}>Mẫu Tin nhắn 2 — 📋 Thông tin / Hướng dẫn gửi kèm</div>
+                          <Input.TextArea
+                            rows={3}
+                            value={completeModal.state.delivery_info_note}
+                            onChange={(e) => setCompleteModal((p) => ({ ...p, state: { ...p.state, delivery_info_note: e.target.value } }))}
+                            placeholder="Bảo hành 24h, hướng dẫn đăng nhập..."
+                          />
+                        </div>
+                      </>
+                    )}
                     <div>
                       <div style={{ fontWeight: 600, marginBottom: 4 }}>Ảnh đính kèm gửi Telegram cho đơn này</div>
                       <AssetImagePicker
@@ -3204,28 +3950,68 @@
                   </Space>
                 </Col>
                 <Col xs={24} md={11}>
-                  <TelegramPreview
-                    darkMode={darkMode}
-                    templateText={completeModal.state.delivery_template}
-                    infoNoteText={completeModal.state.delivery_info_note}
-                    imageUrl={completeModal.state.delivery_image_url}
-                    sampleOrderCode={completeModal.order.order_code}
-                    sampleProductName={completeModal.order.product_name || completeModal.order.plan_name}
-                    sampleItemsText={completeModal.state.deliveredText || completeModal.state.adminNote || "ĐÃ KÍCH HOẠT THÀNH CÔNG"}
-                    samplePrice={completeModal.order.total_sell_price_vnd || completeModal.order.price_paid_vnd}
-                    sampleQty={completeModal.order.quantity || 1}
-                    supportHandle={settings?.support_handle || "@kim12ad"}
-                    globalTemplate={settings?.default_delivery_template}
-                    globalInfo={settings?.default_delivery_info_note}
-                    globalImage={settings?.default_delivery_image_url}
-                  />
-                  <Alert
-                    style={{ marginTop: 10 }}
-                    type="success"
-                    showIcon
-                    message="Gửi đồng thời Khách + Admin"
-                    description="Khi bấm Hoàn tất, bot sẽ gửi đúng nội dung & ảnh xem trước cho khách hàng đồng thời gửi 1 bản sao về Telegram Admin (ADMIN_TELEGRAM_ID) để bạn kiểm tra."
-                  />
+                  {completeModal.state.notify_customer === false ? (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message="Chế độ hoàn tất không gửi Telegram"
+                      description="Hệ thống chỉ đánh dấu đơn Hoàn tất trong cơ sở dữ liệu và cập nhật lịch sử đơn hàng trên Web — KHÔNG gửi tin nhắn Telegram cho khách hàng."
+                    />
+                  ) : completeModal.state.use_format === false ? (
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, opacity: 0.78 }}>
+                        Xem trước tin nhắn gửi trực tiếp (không theo format)
+                      </div>
+                      <div className={`tg-wall ${darkMode ? "dark" : ""}`}>
+                        <div className="tg-bubble">
+                          {completeModal.state.delivery_image_url?.trim() && (
+                            <img
+                              src={completeModal.state.delivery_image_url.trim()}
+                              alt="Raw delivery"
+                              className="tg-photo"
+                              onError={(e) => { e.currentTarget.style.display = "none"; }}
+                            />
+                          )}
+                          {(completeModal.state.deliveredText || "").trim()
+                            || (completeModal.kind === "s1" ? (completeModal.state.adminNote || "").trim() : "")
+                            || "Đã hoàn tất đơn hàng."}
+                          <div style={{ textAlign: "right", fontSize: 11, opacity: 0.55, marginTop: 4 }}>13:56 ✓✓</div>
+                        </div>
+                      </div>
+                      <Alert
+                        style={{ marginTop: 10 }}
+                        type="success"
+                        showIcon
+                        message="Gửi đồng thời Khách + Admin"
+                        description="Bot sẽ gửi trực tiếp đúng nội dung ở trên cho khách hàng (không bọc mẫu & không gửi Tin nhắn 2), đồng thời gửi 1 bản sao về Telegram Admin."
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <TelegramPreview
+                        darkMode={darkMode}
+                        templateText={completeModal.state.delivery_template}
+                        infoNoteText={completeModal.state.delivery_info_note}
+                        imageUrl={completeModal.state.delivery_image_url}
+                        sampleOrderCode={completeModal.order.order_code}
+                        sampleProductName={completeModal.order.product_name || completeModal.order.plan_name}
+                        sampleItemsText={completeModal.state.deliveredText || completeModal.state.adminNote || "ĐÃ KÍCH HOẠT THÀNH CÔNG"}
+                        samplePrice={completeModal.order.total_sell_price_vnd || completeModal.order.price_paid_vnd}
+                        sampleQty={completeModal.order.quantity || 1}
+                        supportHandle={settings?.support_handle || "@kim12ad"}
+                        globalTemplate={settings?.default_delivery_template}
+                        globalInfo={settings?.default_delivery_info_note}
+                        globalImage={settings?.default_delivery_image_url}
+                      />
+                      <Alert
+                        style={{ marginTop: 10 }}
+                        type="success"
+                        showIcon
+                        message="Gửi đồng thời Khách + Admin"
+                        description="Khi bấm Hoàn tất, bot sẽ gửi đúng nội dung & ảnh xem trước cho khách hàng đồng thời gửi 1 bản sao về Telegram Admin (ADMIN_TELEGRAM_ID) để bạn kiểm tra."
+                      />
+                    </>
+                  )}
                 </Col>
               </Row>
             )}
