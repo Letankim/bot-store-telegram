@@ -694,8 +694,9 @@ pub async fn update_order_customer_input(
              customer_input_encrypted = COALESCE($2, customer_input_encrypted),
              customer_input_nonce = COALESCE($3, customer_input_nonce),
              awaiting_customer_input = FALSE,
+             input_request_required = FALSE,
              updated_at = NOW()
-         WHERE id = $4 AND user_id = $5 AND status = 'PENDING' AND awaiting_customer_input = TRUE
+         WHERE id = $4 AND user_id = $5 AND status <> 'REFUNDED' AND awaiting_customer_input = TRUE
          RETURNING *",
     )
     .bind(customer_email.map(str::trim).filter(|s| !s.is_empty()))
@@ -712,6 +713,76 @@ pub async fn update_order_customer_input(
     })?;
 
     Ok(updated)
+}
+
+pub async fn set_admin_input_request(
+    pool: &PgPool,
+    order_id: Uuid,
+    required: bool,
+    mode: &str,
+    fields_csv: &str,
+    note: &str,
+) -> Result<PartnerOrder, AppError> {
+    let updated = if required {
+        sqlx::query_as::<_, PartnerOrder>(
+            "UPDATE partner_orders
+             SET awaiting_customer_input = TRUE,
+                 input_request_required = TRUE,
+                 input_request_mode = $1,
+                 input_request_fields = $2,
+                 input_request_note = $3,
+                 updated_at = NOW()
+             WHERE id = $4 AND status <> 'REFUNDED'
+             RETURNING *",
+        )
+        .bind(mode.trim())
+        .bind(fields_csv.trim())
+        .bind(note.trim())
+        .bind(order_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| {
+            AppError::Conflict(
+                "Không tìm thấy đơn hàng hoặc đơn đã hoàn tiền (REFUNDED).".to_string(),
+            )
+        })?
+    } else {
+        sqlx::query_as::<_, PartnerOrder>(
+            "UPDATE partner_orders
+             SET awaiting_customer_input = FALSE,
+                 input_request_required = FALSE,
+                 input_request_mode = '',
+                 input_request_fields = '',
+                 input_request_note = '',
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING *",
+        )
+        .bind(order_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn hàng.".to_string()))?
+    };
+
+    Ok(updated)
+}
+
+pub async fn list_mandatory_input_requests_by_user(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Vec<PartnerOrder>, AppError> {
+    let rows = sqlx::query_as::<_, PartnerOrder>(
+        "SELECT * FROM partner_orders
+         WHERE user_id = $1
+           AND status <> 'REFUNDED'
+           AND awaiting_customer_input = TRUE
+           AND input_request_required = TRUE
+         ORDER BY updated_at ASC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }
 
 pub async fn find_order_by_id(
@@ -787,6 +858,7 @@ pub async fn mark_order_completed(
              upstream_order_code = COALESCE($3, upstream_order_code),
              delivery_image_url = COALESCE($4, delivery_image_url),
              awaiting_customer_input = FALSE,
+             input_request_required = FALSE,
              error_note = NULL,
              updated_at = NOW()
          WHERE id = $5

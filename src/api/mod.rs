@@ -27,6 +27,7 @@ pub fn build_router(state: SharedState) -> Router {
         .route("/orders/{order_id}/sync-link", post(admin::sync_and_resend_order_link))
         .route("/orders/{order_id}/complete", post(admin::complete_order))
         .route("/orders/{order_id}/refund", post(admin::refund_order))
+        .route("/orders/{order_id}/request-input", post(admin::request_order_input))
         .route("/plans/{plan_id}", put(admin::update_plan))
         .route("/delivery-defaults", put(admin::update_delivery_defaults))
         .route("/assets", post(admin::upload_media_asset))
@@ -58,6 +59,7 @@ pub fn build_router(state: SharedState) -> Router {
         .route("/partner-shop/orders/{order_id}/push-api", post(admin::push_partner_order_api))
         .route("/partner-shop/orders/{order_id}/complete", post(admin::complete_partner_order))
         .route("/partner-shop/orders/{order_id}/refund", post(admin::refund_partner_order))
+        .route("/partner-shop/orders/{order_id}/request-input", post(admin::request_partner_order_input))
         .route("/partner-shop/ingest-message", post(admin::ingest_partner_message))
         .route_layer(axum_mw::from_fn_with_state(
             state.clone(),

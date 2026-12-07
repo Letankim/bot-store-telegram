@@ -186,6 +186,13 @@ pub async fn handle_message(bot: Bot, msg: Message, state: SharedState) -> Respo
                 .await?;
             return Ok(());
         };
+        let req_fields = activation_repo::find_by_id(&state.pool, order_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|o| crate::domain::activation_order::parse_input_request_fields(&o.input_request_fields))
+            .unwrap_or_default();
+
         let plan_mode = plan_repo::find_by_id(&state.pool, plan_id)
             .await
             .ok()
@@ -194,19 +201,40 @@ pub async fn handle_message(bot: Bot, msg: Message, state: SharedState) -> Respo
             .unwrap_or_else(|| "mail_pass_2fa".to_string());
 
         let parts: Vec<&str> = text.split('|').map(str::trim).collect();
-        let (email, pass, two_fa, backups, custom_note) = match plan_mode.as_str() {
-            "email_only" => (text, "", "", None, None),
-            "custom_note" => ("", "", "", None, Some(text)),
-            _ => {
-                let e = parts.first().copied().unwrap_or("");
-                let p = parts.get(1).copied().unwrap_or("");
-                let t = parts.get(2).copied().unwrap_or("");
-                let b: Option<Vec<String>> = parts
-                    .get(3)
-                    .copied()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| vec![s.to_string()]);
-                (e, p, t, b, None)
+        let (email, pass, two_fa, backups, custom_note) = if !req_fields.is_empty() {
+            let pick = |field_name: &str| -> &str {
+                req_fields
+                    .iter()
+                    .position(|f| f == field_name)
+                    .and_then(|idx| parts.get(idx).copied())
+                    .unwrap_or("")
+            };
+            let b: Option<Vec<String>> = {
+                let raw = pick("backup_codes");
+                (!raw.is_empty()).then(|| vec![raw.to_string()])
+            };
+            let cn = if req_fields.len() == 1 && req_fields[0] == "custom_note" {
+                Some(text)
+            } else {
+                let raw = pick("custom_note");
+                (!raw.is_empty()).then_some(raw)
+            };
+            (pick("email"), pick("password"), pick("authenticator"), b, cn)
+        } else {
+            match plan_mode.as_str() {
+                "email_only" => (text, "", "", None, None),
+                "custom_note" => ("", "", "", None, Some(text)),
+                _ => {
+                    let e = parts.first().copied().unwrap_or("");
+                    let p = parts.get(1).copied().unwrap_or("");
+                    let t = parts.get(2).copied().unwrap_or("");
+                    let b: Option<Vec<String>> = parts
+                        .get(3)
+                        .copied()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| vec![s.to_string()]);
+                    (e, p, t, b, None)
+                }
             }
         };
 

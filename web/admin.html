@@ -126,6 +126,39 @@
 
     const fmtVnd = (n) => Number(n || 0).toLocaleString("vi-VN") + " đ";
     const fmtDate = (iso) => iso ? new Date(iso).toLocaleString("vi-VN") : "--";
+
+    const INPUT_FIELD_OPTIONS = [
+      { value: "email", label: "📧 Email tài khoản" },
+      { value: "password", label: "🔑 Mật khẩu" },
+      { value: "authenticator", label: "🛡️ Mã Authenticator / Khóa 2FA" },
+      { value: "backup_codes", label: "🔢 Mã dự phòng (Backup Codes)" },
+      { value: "custom_note", label: "📝 Ghi chú / Thông tin thêm" }
+    ];
+
+    const INPUT_FIELD_PRESETS = [
+      { key: "full", label: "Email + Mật khẩu + Authenticator", fields: ["email", "password", "authenticator"] },
+      { key: "ep", label: "Email + Mật khẩu", fields: ["email", "password"] },
+      { key: "email", label: "Chỉ Email", fields: ["email"] },
+      { key: "auth", label: "Chỉ Mã Authenticator", fields: ["authenticator"] },
+      { key: "note", label: "Ghi chú tự do", fields: ["custom_note"] }
+    ];
+
+    const parseOrderReqFields = (o) => {
+      if (!o) return [];
+      if (Array.isArray(o.input_request_fields)) return o.input_request_fields.filter(Boolean);
+      return String(o.input_request_fields || "").split(",").map((s) => s.trim()).filter(Boolean);
+    };
+
+    const formatReqFieldsVi = (fields) => {
+      const map = {
+        email: "Email",
+        password: "Mật khẩu",
+        authenticator: "Authenticator/2FA",
+        backup_codes: "Backup Codes",
+        custom_note: "Ghi chú"
+      };
+      return (fields || []).map((f) => map[f] || f).join(", ");
+    };
     const fmtRelativeTime = (iso) => {
       if (!iso) return "--";
       const diffMs = Date.now() - new Date(iso).getTime();
@@ -723,6 +756,7 @@
       const [ppDetailModal, setPpDetailModal] = useState({ open: false, data: null });
       const [ppEditModal, setPpEditModal] = useState({ open: false, isNew: false, saving: false, data: null });
       const [completeModal, setCompleteModal] = useState({ open: false, kind: "s1", order: null, saving: false, state: {} });
+      const [requestInputModal, setRequestInputModal] = useState({ open: false, kind: "s1", order: null, fields: ["email", "password", "authenticator"], note: "", notify_telegram: true, saving: false });
       const [refundModal, setRefundModal] = useState({ open: false, kind: "s1", order: null, reason: "", saving: false });
       const [walletModal, setWalletModal] = useState({ open: false, user: null, delta: 50000, desc: "", saving: false });
       const [dmModal, setDmModal] = useState({ open: false, user: null, title: "", content: "", image_url: "", mirror_to_admin: true, sending: false });
@@ -1179,6 +1213,46 @@
           loadS1Orders();
           loadPartnerOrders();
           loadAnalytics({ keepCustomInputs: true });
+        }
+      };
+
+      const openRequestInputModal = (kind, order) => {
+        const existingFields = parseOrderReqFields(order);
+        setRequestInputModal({
+          open: true,
+          kind,
+          order,
+          fields: existingFields.length ? existingFields : ["email", "password", "authenticator"],
+          note: order.input_request_note || "",
+          notify_telegram: true,
+          saving: false
+        });
+      };
+
+      const submitRequestInputModal = async (required = true) => {
+        const { kind, order, fields, note, notify_telegram } = requestInputModal;
+        if (!order) return;
+        if (required && (!fields || !fields.length)) {
+          return message.warning("Vui lòng chọn ít nhất 1 trường thông tin cần khách nhập!");
+        }
+        setRequestInputModal((p) => ({ ...p, saving: true }));
+        const endpoint = kind === "s1"
+          ? `/api/v1/admin/orders/${order.id}/request-input`
+          : `/api/v1/admin/partner-shop/orders/${order.id}/request-input`;
+        const json = await apiFetch(endpoint, {
+          method: "POST",
+          body: JSON.stringify(
+            required
+              ? { required: true, fields, note: (note || "").trim(), notify_telegram: !!notify_telegram }
+              : { required: false }
+          )
+        });
+        setRequestInputModal((p) => ({ ...p, saving: false }));
+        json.success ? message.success(json.message) : message.error(json.message);
+        if (json.success) {
+          setRequestInputModal({ open: false, kind: "s1", order: null, fields: ["email", "password", "authenticator"], note: "", notify_telegram: true, saving: false });
+          loadS1Orders();
+          loadPartnerOrders();
         }
       };
 
@@ -1749,7 +1823,11 @@
                 </Tag>
               </Space>
               <Tag color="blue" style={{ margin: 0 }}>{apiModeLabel(o.plan_api_mode)}</Tag>
-              {o.awaiting_customer_input && <Tag color="gold" style={{ margin: 0 }}>Chờ khách gửi form</Tag>}
+              {o.awaiting_customer_input && (
+                <Tag color={o.input_request_required ? "volcano" : "gold"} icon={o.input_request_required ? ic("ExclamationCircleOutlined") : null} style={{ margin: 0 }}>
+                  {o.input_request_required ? "Bắt buộc nhập TT" : "Chờ khách gửi form"}
+                </Tag>
+              )}
             </Space>
           )
         },
@@ -1825,6 +1903,16 @@
                     </Button>
                   </>
                 )}
+                {o.status !== "REFUNDED" && (
+                  <Button
+                    size="small"
+                    icon={ic("FormOutlined")}
+                    style={o.awaiting_customer_input && o.input_request_required ? { borderColor: "#fa541c", color: "#fa541c" } : undefined}
+                    onClick={() => openRequestInputModal("s1", o)}
+                  >
+                    {o.awaiting_customer_input && o.input_request_required ? "Đang yêu cầu TT" : "Yêu cầu nhập TT"}
+                  </Button>
+                )}
                 {o.external_job_id && o.status === "COMPLETED" && (
                   <Button size="small" icon={ic("LinkOutlined")} onClick={() => syncS1OrderLink(o.id)}>Lấy bù link</Button>
                 )}
@@ -1851,7 +1939,11 @@
               <Tag color={o.status === "COMPLETED" ? "success" : o.status === "REFUNDED" ? "error" : "warning"}>
                 {o.status}
               </Tag>
-              {o.awaiting_customer_input && <Tag color="gold">Chờ khách gửi form</Tag>}
+              {o.awaiting_customer_input && (
+                <Tag color={o.input_request_required ? "volcano" : "gold"} icon={o.input_request_required ? ic("ExclamationCircleOutlined") : null} style={{ margin: 0 }}>
+                  {o.input_request_required ? "Bắt buộc nhập TT" : "Chờ khách gửi form"}
+                </Tag>
+              )}
             </Space>
           )
         },
@@ -1897,22 +1989,36 @@
         {
           title: "Thao tác",
           key: "act",
-          width: 225,
-          render: (_, o) => (o.status === "PENDING" || o.status === "PROCESSING") ? (
+          width: 255,
+          render: (_, o) => (
             <Space wrap size={6}>
-              {!o.awaiting_customer_input && !String(o.external_product_key || "").startsWith("manual_") && (
-                <Popconfirm title="Đẩy đơn này sang API nguồn tương ứng?" onConfirm={() => pushPartnerOrderApi(o.id)}>
-                  <Button size="small" type="primary" icon={ic("RocketOutlined")}>Đẩy API</Button>
-                </Popconfirm>
+              {(o.status === "PENDING" || o.status === "PROCESSING") && (
+                <>
+                  {!o.awaiting_customer_input && !String(o.external_product_key || "").startsWith("manual_") && (
+                    <Popconfirm title="Đẩy đơn này sang API nguồn tương ứng?" onConfirm={() => pushPartnerOrderApi(o.id)}>
+                      <Button size="small" type="primary" icon={ic("RocketOutlined")}>Đẩy API</Button>
+                    </Popconfirm>
+                  )}
+                  <Button size="small" type="primary" ghost icon={ic("CheckCircleOutlined")} onClick={() => openCompleteModal("partner", o)}>
+                    Giao
+                  </Button>
+                  <Button size="small" danger icon={ic("UndoOutlined")} onClick={() => setRefundModal({ open: true, kind: "partner", order: o, reason: "Sản phẩm tạm hết hàng hoặc bảo trì, hoàn 100% tiền về ví.", saving: false })}>
+                    Hoàn
+                  </Button>
+                </>
               )}
-              <Button size="small" type="primary" ghost icon={ic("CheckCircleOutlined")} onClick={() => openCompleteModal("partner", o)}>
-                Giao
-              </Button>
-              <Button size="small" danger icon={ic("UndoOutlined")} onClick={() => setRefundModal({ open: true, kind: "partner", order: o, reason: "Sản phẩm tạm hết hàng hoặc bảo trì, hoàn 100% tiền về ví.", saving: false })}>
-                Hoàn
-              </Button>
+              {o.status !== "REFUNDED" && (
+                <Button
+                  size="small"
+                  icon={ic("FormOutlined")}
+                  style={o.awaiting_customer_input && o.input_request_required ? { borderColor: "#fa541c", color: "#fa541c" } : undefined}
+                  onClick={() => openRequestInputModal("partner", o)}
+                >
+                  {o.awaiting_customer_input && o.input_request_required ? "Đang yêu cầu TT" : "Yêu cầu nhập TT"}
+                </Button>
+              )}
             </Space>
-          ) : <Text type="secondary">--</Text>
+          )
         }
       ];
 
@@ -4014,6 +4120,80 @@
                   )}
                 </Col>
               </Row>
+            )}
+          </Modal>
+
+          {/* REQUEST CUSTOMER INPUT MODAL (Mandatory Login Popup + Telegram Alert) */}
+          <Modal
+            open={requestInputModal.open}
+            title={`Yêu cầu khách nhập thông tin — #${requestInputModal.order?.order_code || ""}`}
+            onCancel={() => setRequestInputModal({ open: false, kind: "s1", order: null, fields: ["email", "password", "authenticator"], note: "", notify_telegram: true, saving: false })}
+            width={screens.md ? 620 : "95vw"}
+            footer={[
+              requestInputModal.order?.awaiting_customer_input && requestInputModal.order?.input_request_required && (
+                <Button key="clear" danger loading={requestInputModal.saving} onClick={() => submitRequestInputModal(false)}>
+                  Hủy yêu cầu đang bật
+                </Button>
+              ),
+              <Button key="cancel" onClick={() => setRequestInputModal({ open: false, kind: "s1", order: null, fields: ["email", "password", "authenticator"], note: "", notify_telegram: true, saving: false })}>
+                Đóng
+              </Button>,
+              <Button key="ok" type="primary" loading={requestInputModal.saving} icon={ic("SendOutlined")} onClick={() => submitRequestInputModal(true)}>
+                Bật yêu cầu bắt buộc nhập
+              </Button>
+            ]}
+          >
+            {requestInputModal.order && (
+              <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`Sản phẩm: ${requestInputModal.order.product_name || requestInputModal.order.plan_name}`}
+                  description="Khi bật yêu cầu này, ngay lúc khách hàng đăng nhập vào Website (hoặc tải lại trang), popup bắt buộc nhập thông tin sẽ tự động bật lên và yêu cầu họ điền đủ các mục bạn chọn."
+                />
+                <div>
+                  <div style={{ fontWeight: 600, marginBottom: 6 }}>Chọn nhanh mẫu form:</div>
+                  <Space wrap size={6}>
+                    {INPUT_FIELD_PRESETS.map((pr) => {
+                      const active = JSON.stringify(requestInputModal.fields) === JSON.stringify(pr.fields);
+                      return (
+                        <Button
+                          key={pr.key}
+                          size="small"
+                          type={active ? "primary" : "default"}
+                          onClick={() => setRequestInputModal((p) => ({ ...p, fields: [...pr.fields] }))}
+                        >
+                          {pr.label}
+                        </Button>
+                      );
+                    })}
+                  </Space>
+                </div>
+                <div>
+                  <div style={{ fontWeight: 600, marginBottom: 6 }}>Hoặc tick chọn từng trường thông tin khách phải nhập *</div>
+                  <Checkbox.Group
+                    options={INPUT_FIELD_OPTIONS}
+                    value={requestInputModal.fields}
+                    onChange={(vals) => setRequestInputModal((p) => ({ ...p, fields: vals }))}
+                    style={{ display: "flex", flexDirection: "column", gap: 6 }}
+                  />
+                </div>
+                <div>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>Lời nhắn / Ghi chú hiển thị cho khách (tùy chọn)</div>
+                  <Input.TextArea
+                    rows={3}
+                    value={requestInputModal.note}
+                    onChange={(e) => setRequestInputModal((p) => ({ ...p, note: e.target.value }))}
+                    placeholder="VD: Vui lòng gửi lại Email, Mật khẩu và mã Authenticator để Admin tiến hành bảo hành/kích hoạt lại giúp bạn nhé!"
+                  />
+                </div>
+                <Checkbox
+                  checked={requestInputModal.notify_telegram !== false}
+                  onChange={(e) => setRequestInputModal((p) => ({ ...p, notify_telegram: e.target.checked }))}
+                >
+                  Gửi thông báo qua Telegram (nếu khách có liên kết Telegram) kèm nút nhập thông tin ngay
+                </Checkbox>
+              </Space>
             )}
           </Modal>
 

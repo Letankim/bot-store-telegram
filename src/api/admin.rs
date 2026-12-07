@@ -1168,6 +1168,170 @@ pub async fn refund_order(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct RequestOrderInputReq {
+    #[serde(default = "default_true_opt")]
+    pub required: bool,
+    pub form_mode: Option<String>,
+    pub fields: Option<Vec<String>>,
+    pub note: Option<String>,
+    pub notify_telegram: Option<bool>,
+}
+
+fn default_true_opt() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize)]
+pub struct RequestOrderInputRes {
+    pub order_id: Uuid,
+    pub order_code: String,
+    pub awaiting_customer_input: bool,
+    pub input_request_required: bool,
+    pub input_request_mode: String,
+    pub input_request_fields: Vec<String>,
+    pub input_request_note: String,
+    pub notified_telegram: bool,
+}
+
+async fn notify_customer_input_request_telegram(
+    state: &SharedState,
+    user_id: Uuid,
+    callback_kind: &str,
+    order_id: Uuid,
+    order_code: &str,
+    product_name: &str,
+    fields: &[String],
+    note: &str,
+) -> bool {
+    let Ok(Some(user)) = user_repo::find_by_id(&state.pool, user_id).await else {
+        return false;
+    };
+    if user.telegram_id <= 0 {
+        return false;
+    }
+
+    let fields_vi = crate::domain::activation_order::describe_requested_fields_vi(fields);
+    let note_block = if note.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n📝 <b>Ghi chú từ Admin:</b> <i>{}</i>",
+            escape_html(note.trim())
+        )
+    };
+    let msg = format!(
+        "📌 <b>YÊU CẦU BỔ SUNG THÔNG TIN ĐƠN HÀNG #<code>{}</code></b>\n\n\
+         • Sản phẩm: <b>{}</b>\n\
+         • Thông tin cần nhập: <b>{}</b>{}\n\n\
+         👉 Vui lòng bấm nút <b>Nhập thông tin ngay</b> bên dưới hoặc đăng nhập Website để điền thông tin!",
+        escape_html(order_code),
+        escape_html(product_name),
+        escape_html(&fields_vi),
+        note_block,
+    );
+
+    let mut rows = vec![vec![InlineKeyboardButton::callback(
+        "📝 Nhập thông tin ngay",
+        format!("reqinp:{callback_kind}:{order_id}"),
+    )]];
+    if let Ok(store_url) = Url::parse(&state.config.public_base_url) {
+        rows.push(vec![InlineKeyboardButton::url(
+            "🌐 Mở Website nhập thông tin",
+            store_url,
+        )]);
+    }
+
+    state
+        .bot
+        .send_message(ChatId(user.telegram_id), msg)
+        .parse_mode(ParseMode::Html)
+        .reply_markup(InlineKeyboardMarkup::new(rows))
+        .await
+        .is_ok()
+}
+
+/// Admin flags or clears a mandatory customer input request on a Server 1 activation order.
+pub async fn request_order_input(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<RequestOrderInputReq>,
+) -> Result<ApiResponse<RequestOrderInputRes>, AppError> {
+    let existing = activation_repo::find_by_id(&state.pool, order_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn kích hoạt.".to_string()))?;
+
+    let (updated, fields_vec, notified) = if payload.required {
+        let (mode, fields, csv) = crate::domain::activation_order::normalize_input_request_config(
+            payload.form_mode.as_deref(),
+            payload.fields.as_deref(),
+        )?;
+        let note_clean = payload.note.as_deref().unwrap_or("").trim().to_string();
+        let updated = activation_repo::set_admin_input_request(
+            &state.pool,
+            order_id,
+            true,
+            &mode,
+            &csv,
+            &note_clean,
+        )
+        .await?;
+        let plan_name = plan_repo::find_by_id(&state.pool, existing.plan_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.name)
+            .unwrap_or_else(|| "Gemini Pro".to_string());
+        let notified = if payload.notify_telegram.unwrap_or(true) {
+            notify_customer_input_request_telegram(
+                &state,
+                updated.user_id,
+                "s1",
+                updated.id,
+                &updated.order_code,
+                &plan_name,
+                &fields,
+                &note_clean,
+            )
+            .await
+        } else {
+            false
+        };
+        (updated, fields, notified)
+    } else {
+        let updated =
+            activation_repo::set_admin_input_request(&state.pool, order_id, false, "", "", "")
+                .await?;
+        (updated, Vec::new(), false)
+    };
+
+    let msg = if payload.required {
+        if notified {
+            "Đã bật yêu cầu nhập thông tin (hiện popup khi khách đăng nhập + đã gửi Telegram)!"
+        } else {
+            "Đã bật yêu cầu nhập thông tin (sẽ bắt buộc hiện popup khi khách đăng nhập Web)!"
+        }
+    } else {
+        "Đã hủy yêu cầu nhập thông tin cho đơn hàng."
+    };
+
+    Ok(ApiResponse::ok(
+        RequestOrderInputRes {
+            order_id: updated.id,
+            order_code: updated.order_code,
+            awaiting_customer_input: updated.awaiting_customer_input,
+            input_request_required: updated.input_request_required,
+            input_request_mode: updated.input_request_mode,
+            input_request_fields: fields_vec,
+            input_request_note: updated.input_request_note,
+            notified_telegram: notified,
+        },
+        msg,
+        ctx.request_id,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct UpdatePlanReq {
     pub name: Option<String>,
     pub duration_months: Option<i32>,
@@ -2699,6 +2863,80 @@ pub async fn refund_partner_order(
     Ok(ApiResponse::ok(
         refunded,
         "Đã hoàn tiền 100% về ví khách & cộng lại tồn kho!",
+        ctx.request_id,
+    ))
+}
+
+/// Admin flags or clears a mandatory customer input request on a Server 2 / Server 3 partner order.
+pub async fn request_partner_order_input(
+    State(state): State<SharedState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(order_id): Path<Uuid>,
+    Json(payload): Json<RequestOrderInputReq>,
+) -> Result<ApiResponse<RequestOrderInputRes>, AppError> {
+    let _existing = partner_repo::find_order_by_id(&state.pool, order_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Không tìm thấy đơn hàng.".to_string()))?;
+
+    let (updated, fields_vec, notified) = if payload.required {
+        let (mode, fields, csv) = crate::domain::activation_order::normalize_input_request_config(
+            payload.form_mode.as_deref(),
+            payload.fields.as_deref(),
+        )?;
+        let note_clean = payload.note.as_deref().unwrap_or("").trim().to_string();
+        let updated = partner_repo::set_admin_input_request(
+            &state.pool,
+            order_id,
+            true,
+            &mode,
+            &csv,
+            &note_clean,
+        )
+        .await?;
+        let notified = if payload.notify_telegram.unwrap_or(true) {
+            notify_customer_input_request_telegram(
+                &state,
+                updated.user_id,
+                "sp",
+                updated.id,
+                &updated.order_code,
+                &updated.product_name,
+                &fields,
+                &note_clean,
+            )
+            .await
+        } else {
+            false
+        };
+        (updated, fields, notified)
+    } else {
+        let updated =
+            partner_repo::set_admin_input_request(&state.pool, order_id, false, "", "", "").await?;
+        (updated, Vec::new(), false)
+    };
+
+    let msg = if payload.required {
+        if notified {
+            "Đã bật yêu cầu nhập thông tin (hiện popup khi khách đăng nhập + đã gửi Telegram)!"
+        } else {
+            "Đã bật yêu cầu nhập thông tin (sẽ bắt buộc hiện popup khi khách đăng nhập Web)!"
+        }
+    } else {
+        "Đã hủy yêu cầu nhập thông tin cho đơn hàng."
+    };
+
+    Ok(ApiResponse::ok(
+        RequestOrderInputRes {
+            order_id: updated.id,
+            order_code: updated.order_code,
+            awaiting_customer_input: updated.awaiting_customer_input,
+            input_request_required: updated.input_request_required,
+            input_request_mode: updated.input_request_mode,
+            input_request_fields: fields_vec,
+            input_request_note: updated.input_request_note,
+            notified_telegram: notified,
+        },
+        msg,
         ctx.request_id,
     ))
 }

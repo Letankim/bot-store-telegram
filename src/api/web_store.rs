@@ -20,6 +20,7 @@ use crate::{
         generate_session_token, hash_password_argon2, sha256_hex, verify_password_argon2,
     },
     domain::{
+        activation_order::parse_input_request_fields,
         gemini_plan::GeminiPlan,
         partner_shop::PublicPartnerProduct,
         wallet::{WalletTransaction, format_vnd},
@@ -478,13 +479,27 @@ pub async fn web_logout(
 }
 
 #[derive(Debug, Serialize)]
+pub struct WebPendingInputRequest {
+    pub kind: String, // "activation" | "partner"
+    pub order_id: Uuid,
+    pub order_code: String,
+    pub product_name: String,
+    pub form_mode: String,
+    pub fields: Vec<String>,
+    pub note: String,
+    pub status: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct WebMeRes {
     pub user: WebAuthProfile,
     pub referral_url: String,
     pub referral_summary: ReferralSummary,
+    pub pending_input_requests: Vec<WebPendingInputRequest>,
 }
 
-/// Get authenticated web user's profile, live wallet balance & referral summary.
+/// Get authenticated web user's profile, live wallet balance, referral summary & mandatory pending input requests.
 pub async fn web_me(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -493,6 +508,70 @@ pub async fn web_me(
     let wallet = wallet_repo::get_by_user_id(&state.pool, user.id).await?;
     let referral_summary = referral_service::get_referral_summary(&state.pool, user.id).await?;
     let referral_url = format!("{}/?ref={}", state.config.public_base_url, user.ref_code);
+
+    let act_reqs = activation_repo::list_mandatory_input_requests_by_user(&state.pool, user.id)
+        .await
+        .unwrap_or_default();
+    let part_reqs = partner_repo::list_mandatory_input_requests_by_user(&state.pool, user.id)
+        .await
+        .unwrap_or_default();
+    let plans = if act_reqs.is_empty() {
+        Vec::new()
+    } else {
+        plan_repo::list_all_plans(&state.pool).await.unwrap_or_default()
+    };
+
+    let mut pending_input_requests: Vec<WebPendingInputRequest> = Vec::new();
+    for o in act_reqs {
+        let plan = plans.iter().find(|p| p.id == o.plan_id);
+        let parsed_fields = parse_input_request_fields(&o.input_request_fields);
+        let effective_fields = if parsed_fields.is_empty() {
+            vec!["email".into(), "password".into(), "authenticator".into()]
+        } else {
+            parsed_fields
+        };
+        pending_input_requests.push(WebPendingInputRequest {
+            kind: "activation".to_string(),
+            order_id: o.id,
+            order_code: o.order_code,
+            product_name: plan
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "Gemini Pro".to_string()),
+            form_mode: if o.input_request_mode.is_empty() {
+                "mail_pass_2fa".to_string()
+            } else {
+                o.input_request_mode
+            },
+            fields: effective_fields,
+            note: o.input_request_note,
+            status: o.status,
+            created_at: o.created_at,
+        });
+    }
+    for o in part_reqs {
+        let parsed_fields = parse_input_request_fields(&o.input_request_fields);
+        let effective_fields = if parsed_fields.is_empty() {
+            vec!["email".into(), "password".into(), "authenticator".into()]
+        } else {
+            parsed_fields
+        };
+        pending_input_requests.push(WebPendingInputRequest {
+            kind: "partner".to_string(),
+            order_id: o.id,
+            order_code: o.order_code,
+            product_name: o.product_name,
+            form_mode: if o.input_request_mode.is_empty() {
+                "mail_pass_2fa".to_string()
+            } else {
+                o.input_request_mode
+            },
+            fields: effective_fields,
+            note: o.input_request_note,
+            status: o.status,
+            created_at: o.created_at,
+        });
+    }
+    pending_input_requests.sort_by_key(|r| r.created_at);
 
     Ok(ApiResponse::ok(
         WebMeRes {
@@ -506,6 +585,7 @@ pub async fn web_me(
             },
             referral_url,
             referral_summary,
+            pending_input_requests,
         },
         "Lấy thông tin tài khoản thành công",
         ctx.request_id,
@@ -525,6 +605,10 @@ pub struct WebOrderView {
     pub gmail_masked: String,
     pub status: String,
     pub awaiting_customer_input: bool,
+    pub input_request_mode: String,
+    pub input_request_fields: Vec<String>,
+    pub input_request_note: String,
+    pub input_request_required: bool,
     pub delivery_image_url: String,
     pub external_status: Option<String>,
     pub external_step: Option<String>,
@@ -568,6 +652,10 @@ pub async fn web_list_orders(
                 gmail_masked: o.gmail_masked,
                 status: o.status,
                 awaiting_customer_input: o.awaiting_customer_input,
+                input_request_mode: o.input_request_mode,
+                input_request_fields: parse_input_request_fields(&o.input_request_fields),
+                input_request_note: o.input_request_note,
+                input_request_required: o.input_request_required,
                 delivery_image_url: o.delivery_image_url,
                 external_status: o.external_status,
                 external_step: o.external_step,
@@ -711,11 +799,12 @@ pub struct WebSubmitOrderInputReq {
     pub password: String,
     #[serde(default)]
     pub two_fa_secret: String,
+    pub authenticator: Option<String>,
     pub backup_codes: Option<Vec<String>>,
     pub custom_input: Option<String>,
 }
 
-/// Submit deferred customer form input AFTER buying a Server 1 order (`after_buy`).
+/// Submit deferred customer form input AFTER buying a Server 1 order (`after_buy`) or Admin input request.
 pub async fn web_submit_order_input(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -723,6 +812,12 @@ pub async fn web_submit_order_input(
     Path(order_id): Path<Uuid>,
     Json(payload): Json<WebSubmitOrderInputReq>,
 ) -> Result<ApiResponse<serde_json::Value>, AppError> {
+    let eff_auth = payload
+        .authenticator
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(payload.two_fa_secret.as_str());
     let (updated, plan, normalized) = state
         .activation_service
         .submit_after_buy_input_for_user(
@@ -730,7 +825,7 @@ pub async fn web_submit_order_input(
             order_id,
             &payload.email,
             &payload.password,
-            &payload.two_fa_secret,
+            eff_auth,
             payload.backup_codes.as_deref(),
             payload.custom_input.as_deref(),
         )
@@ -970,6 +1065,10 @@ pub struct WebPartnerOrderView {
     pub form_mode: String,
     pub custom_field_label: String,
     pub awaiting_customer_input: bool,
+    pub input_request_mode: String,
+    pub input_request_fields: Vec<String>,
+    pub input_request_note: String,
+    pub input_request_required: bool,
     pub delivery_image_url: String,
     pub total_sell_price_vnd: i64,
     pub status: String,
@@ -1035,6 +1134,10 @@ pub async fn web_buy_partner_product(
                 form_mode,
                 custom_field_label,
                 awaiting_customer_input: outcome.order.awaiting_customer_input,
+                input_request_mode: outcome.order.input_request_mode,
+                input_request_fields: parse_input_request_fields(&outcome.order.input_request_fields),
+                input_request_note: outcome.order.input_request_note,
+                input_request_required: outcome.order.input_request_required,
                 delivery_image_url: outcome.order.delivery_image_url,
                 total_sell_price_vnd: outcome.order.total_sell_price_vnd,
                 status: outcome.order.status,
@@ -1053,9 +1156,15 @@ pub async fn web_buy_partner_product(
 pub struct WebSubmitPartnerInputReq {
     pub customer_email: Option<String>,
     pub customer_input: Option<String>,
+    pub email: Option<String>,
+    pub password: Option<String>,
+    pub authenticator: Option<String>,
+    pub two_fa_secret: Option<String>,
+    pub backup_codes: Option<Vec<String>>,
+    pub custom_input: Option<String>,
 }
 
-/// Submit deferred customer form input AFTER buying an `after_buy` Server 2 / Server 3 order.
+/// Submit deferred customer form input AFTER buying an `after_buy` Server 2 / Server 3 order or Admin input request.
 pub async fn web_submit_partner_order_input(
     State(state): State<SharedState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1063,12 +1172,25 @@ pub async fn web_submit_partner_order_input(
     Path(order_id): Path<Uuid>,
     Json(payload): Json<WebSubmitPartnerInputReq>,
 ) -> Result<ApiResponse<serde_json::Value>, AppError> {
-    let (updated, _prod, _disp) = partner_shop_service::submit_after_buy_partner_input(
+    let eff_auth = payload
+        .authenticator
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(payload.two_fa_secret.as_deref());
+    let (updated, _prod, _disp) = partner_shop_service::submit_partner_order_input_structured(
         &state,
         &user,
         order_id,
-        payload.customer_email.as_deref(),
-        payload.customer_input.as_deref(),
+        partner_shop_service::PartnerOrderInputSubmission {
+            customer_email: payload.customer_email.as_deref(),
+            customer_input: payload.customer_input.as_deref(),
+            email: payload.email.as_deref(),
+            password: payload.password.as_deref(),
+            authenticator: eff_auth,
+            backup_codes: payload.backup_codes.as_deref(),
+            custom_note: payload.custom_input.as_deref(),
+        },
     )
     .await?;
 
@@ -1119,6 +1241,10 @@ pub async fn web_list_partner_orders(
                     .map(|p| p.custom_field_label.clone())
                     .unwrap_or_default(),
                 awaiting_customer_input: o.awaiting_customer_input,
+                input_request_mode: o.input_request_mode,
+                input_request_fields: parse_input_request_fields(&o.input_request_fields),
+                input_request_note: o.input_request_note,
+                input_request_required: o.input_request_required,
                 delivery_image_url: o.delivery_image_url,
                 total_sell_price_vnd: o.total_sell_price_vnd,
                 status: o.status,

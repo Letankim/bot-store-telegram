@@ -1493,13 +1493,45 @@ pub async fn purchase_partner_product(
     }
 }
 
-/// Submit deferred customer input AFTER purchasing an `after_buy` Server 2 / Server 3 product.
+#[derive(Debug, Default)]
+pub struct PartnerOrderInputSubmission<'a> {
+    pub customer_email: Option<&'a str>,
+    pub customer_input: Option<&'a str>,
+    pub email: Option<&'a str>,
+    pub password: Option<&'a str>,
+    pub authenticator: Option<&'a str>,
+    pub backup_codes: Option<&'a [String]>,
+    pub custom_note: Option<&'a str>,
+}
+
+/// Submit deferred customer input AFTER purchasing an `after_buy` Server 2 / Server 3 product
+/// or when Admin flagged an order to require customer input.
 pub async fn submit_after_buy_partner_input(
     state: &SharedState,
     user: &User,
     order_id: Uuid,
     customer_email: Option<&str>,
     customer_input: Option<&str>,
+) -> Result<(PartnerOrder, PartnerProduct, Option<String>), AppError> {
+    submit_partner_order_input_structured(
+        state,
+        user,
+        order_id,
+        PartnerOrderInputSubmission {
+            customer_email,
+            customer_input,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Submit structured or delimited customer input for a Server 2 / Server 3 order awaiting info.
+pub async fn submit_partner_order_input_structured(
+    state: &SharedState,
+    user: &User,
+    order_id: Uuid,
+    sub: PartnerOrderInputSubmission<'_>,
 ) -> Result<(PartnerOrder, PartnerProduct, Option<String>), AppError> {
     let existing = partner_repo::find_order_by_id(&state.pool, order_id)
         .await?
@@ -1510,9 +1542,9 @@ pub async fn submit_after_buy_partner_input(
             "Bạn không có quyền cập nhật đơn hàng này.".to_string(),
         ));
     }
-    if existing.status != "PENDING" || !existing.awaiting_customer_input {
+    if existing.status == "REFUNDED" || !existing.awaiting_customer_input {
         return Err(AppError::Conflict(
-            "Đơn hàng này đã nhận thông tin hoặc đã hoàn tất.".to_string(),
+            "Đơn hàng này đã nhận thông tin hoặc đã hoàn tiền.".to_string(),
         ));
     }
 
@@ -1520,8 +1552,76 @@ pub async fn submit_after_buy_partner_input(
         .await?
         .ok_or_else(|| AppError::NotFound("Sản phẩm không còn tồn tại.".to_string()))?;
 
-    let (clean_email, sensitive_plain) =
-        validate_partner_form_input(&product.form_mode, customer_email, customer_input)?;
+    let req_fields =
+        crate::domain::activation_order::parse_input_request_fields(&existing.input_request_fields);
+    let was_admin_requested = existing.input_request_required;
+
+    let (clean_email, sensitive_plain) = if !req_fields.is_empty() {
+        let raw_line = sub
+            .customer_input
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let pipe_parts: Vec<&str> = if raw_line.is_empty() {
+            Vec::new()
+        } else {
+            raw_line.split('|').map(str::trim).collect()
+        };
+
+        let pick_idx = |field_name: &str| -> Option<&str> {
+            req_fields
+                .iter()
+                .position(|f| f == field_name)
+                .and_then(|idx| pipe_parts.get(idx).copied())
+        };
+
+        let eff_email = sub
+            .email
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| sub.customer_email.map(str::trim).filter(|s| !s.is_empty()))
+            .or_else(|| pick_idx("email"))
+            .unwrap_or("");
+        let eff_pass = sub
+            .password
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| pick_idx("password"))
+            .unwrap_or("");
+        let eff_auth = sub
+            .authenticator
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| pick_idx("authenticator"))
+            .unwrap_or("");
+        let backup_fallback_owned = pick_idx("backup_codes").map(|s| vec![s.to_string()]);
+        let eff_backups = sub.backup_codes.or(backup_fallback_owned.as_deref());
+        let eff_note = sub
+            .custom_note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if req_fields.len() == 1 && req_fields[0] == "custom_note" {
+                    (!raw_line.is_empty()).then_some(raw_line)
+                } else {
+                    pick_idx("custom_note")
+                }
+            })
+            .unwrap_or("");
+
+        let validated = crate::domain::activation_order::validate_and_format_requested_input(
+            &req_fields,
+            eff_email,
+            eff_pass,
+            eff_auth,
+            eff_backups,
+            eff_note,
+        )?;
+        (validated.summary_email, Some(validated.formatted_line))
+    } else {
+        validate_partner_form_input(&product.form_mode, sub.customer_email, sub.customer_input)?
+    };
+
     let (enc_input, input_nonce) = if let Some(ref plain) = sensitive_plain {
         let (ct, nc) = state.crypto.encrypt(plain)?;
         (Some(ct), Some(nc))
@@ -1551,13 +1651,18 @@ pub async fn submit_after_buy_partner_input(
             .as_deref()
             .map(|s| format!("\n📋 <b>Thông tin khách vừa gửi:</b>\n<code>{}</code>", escape_html(s)))
             .unwrap_or_default();
+        let heading = if was_admin_requested {
+            format!("[{srv_tag} • YÊU CẦU ADMIN] KHÁCH ĐÃ NHẬP THÔNG TIN ĐƠN!")
+        } else {
+            format!("[{srv_tag}] KHÁCH ĐÃ GỬI THÔNG TIN SAU KHI MUA!")
+        };
         let admin_msg = format!(
-            "📩 <b>[{}] KHÁCH ĐÃ GỬI THÔNG TIN SAU KHI MUA!</b>\n\n\
+            "📩 <b>{}</b>\n\n\
              • Mã đơn: <code>{}</code>\n\
              • Sản phẩm: <b>{}</b> x{}\n\
              • Khách hàng: <b>{}</b>{}\n\n\
-             👉 Vào <code>/admin</code> để xử lý và bàn giao cho khách!",
-            srv_tag,
+             👉 Vào <code>/admin</code> để kiểm tra và xử lý cho khách!",
+            escape_html(&heading),
             updated.order_code,
             escape_html(&updated.product_name),
             updated.quantity,

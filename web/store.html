@@ -942,46 +942,55 @@
     </div>
   </div>
 
-  <!-- AFTER-BUY ORDER INPUT MODAL -->
-  <div id="afterBuyInputModal" class="modal-backdrop" onclick="if(event.target===this) closeAfterBuyModal()">
-    <div class="modal-box" style="max-width:460px;">
+  <!-- AFTER-BUY / MANDATORY ORDER INPUT MODAL -->
+  <div id="afterBuyInputModal" class="modal-backdrop" onclick="if(event.target===this && !activeAfterBuyCtx?.mandatory) closeAfterBuyModal()">
+    <div class="modal-box" style="max-width:480px;">
       <div class="modal-head">
-        <h3><i class="bx bx-edit-alt" style="color:var(--primary);"></i> Gửi thông tin đơn #<span id="abOrderCode">--</span></h3>
-        <button class="btn btn-ghost" onclick="closeAfterBuyModal()"><i class="bx bx-x"></i></button>
+        <h3 style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <i class="bx bx-edit-alt" style="color:var(--primary);"></i>
+          <span>Nhập thông tin đơn #<span id="abOrderCode">--</span></span>
+          <span id="abMandatoryBadge" class="badge badge-err" style="display:none;font-size:0.7rem;">BẮT BUỘC</span>
+        </h3>
+        <button id="abCloseBtn" class="btn btn-ghost" onclick="closeAfterBuyModal()"><i class="bx bx-x"></i></button>
+      </div>
+      <div id="abMandatoryBanner" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:10px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:0.82rem;line-height:1.45;">
+        <div style="font-weight:700;margin-bottom:3px;"><i class="bx bx-error-circle"></i> Admin yêu cầu bổ sung thông tin đơn hàng <span id="abQueueCounter"></span></div>
+        <div id="abMandatoryNoteText">Vui lòng điền đầy đủ các thông tin bên dưới để tiếp tục sử dụng tài khoản.</div>
       </div>
       <div class="item-row" style="margin-bottom:12px;">
         <div style="font-size:0.84rem;">Sản phẩm: <strong id="abProductName">--</strong></div>
         <div id="abHintText" style="font-size:0.78rem;color:var(--muted);margin-top:4px;">Vui lòng hoàn tất thông tin để Admin tiến hành xử lý đơn ngay.</div>
       </div>
-      <div id="abEmailWrap" class="form-group" style="display:none;">
-        <label id="abEmailLabel">Địa chỉ Email cần kích hoạt</label>
-        <textarea id="abEmailInput" rows="2" placeholder="tenban@gmail.com"></textarea>
+      <div id="abQuickPasteWrap" class="form-group" style="display:none;">
+        <label>Dán nhanh (<span id="abQuickPasteHint">Email | Mật khẩu | Authenticator</span>)</label>
+        <input id="abQuickPaste" type="text" placeholder="tenban@gmail.com | matkhau | ma_authenticator" oninput="parseAfterBuyQuickPaste(this.value)" />
       </div>
-      <div id="abCredsWrap" style="display:none;">
-        <div class="form-group">
-          <label>Dán nhanh (Email | Mật khẩu | 2FA)</label>
-          <input id="abQuickPaste" type="text" placeholder="tenban@gmail.com | matkhau | ma_2fa" oninput="parseAfterBuyQuickPaste(this.value)" />
-        </div>
-        <div class="form-group">
-          <label>Email tài khoản</label>
-          <input id="abCredEmail" type="email" placeholder="tenban@gmail.com" />
-        </div>
-        <div class="form-group">
-          <label>Mật khẩu</label>
-          <input id="abCredPass" type="text" placeholder="Nhập mật khẩu" />
-        </div>
-        <div class="form-group">
-          <label>Mã 2FA</label>
-          <input id="abCred2fa" type="text" placeholder="Chuỗi 2FA (nếu có)" />
-        </div>
+      <div id="abEmailWrap" class="form-group" style="display:none;">
+        <label id="abEmailLabel">Địa chỉ Email</label>
+        <input id="abEmailInput" type="email" placeholder="tenban@gmail.com" />
+      </div>
+      <div id="abPassWrap" class="form-group" style="display:none;">
+        <label>Mật khẩu tài khoản</label>
+        <input id="abPassInput" type="text" placeholder="Nhập mật khẩu" />
+      </div>
+      <div id="abAuthWrap" class="form-group" style="display:none;">
+        <label>Mã Authenticator / Khóa 2FA</label>
+        <input id="abAuthInput" type="text" placeholder="Nhập mã 6 số Authenticator hoặc khóa 2FA 16-32 ký tự" />
+      </div>
+      <div id="abBackupWrap" class="form-group" style="display:none;">
+        <label>Mã dự phòng (Backup Codes — cách nhau bằng dấu phẩy)</label>
+        <input id="abBackupInput" type="text" placeholder="VD: 12345678, 87654321" />
       </div>
       <div id="abCustomWrap" class="form-group" style="display:none;">
-        <label id="abCustomLabel">Thông tin theo yêu cầu</label>
+        <label id="abCustomLabel">Ghi chú / Thông tin theo yêu cầu</label>
         <textarea id="abCustomInput" rows="3" placeholder="Nhập thông tin / ID / Link / Ghi chú..."></textarea>
       </div>
       <button id="abSubmitBtn" class="btn btn-primary" style="width:100%;" onclick="submitAfterBuyOrderInput()">
         <i class="bx bx-send"></i> Gửi thông tin xử lý ngay
       </button>
+      <div id="abSwitchAccountLink" style="display:none;text-align:center;margin-top:10px;">
+        <a href="javascript:void(0)" onclick="logoutWeb()" style="font-size:0.78rem;color:var(--muted);text-decoration:underline;">Đăng xuất / Đổi sang tài khoản khác</a>
+      </div>
     </div>
   </div>
 
@@ -1008,6 +1017,7 @@
     const webOrdersById = {};
     const partnerOrdersById = {};
     let activeAfterBuyCtx = null;
+    let pendingMandatoryQueue = [];
     let storeSettings = null;
     let currentUser = null;
     let selectedPlan = null;
@@ -1127,6 +1137,8 @@
     async function logoutWeb() {
       await webApi("/api/v1/web/auth/logout", { method: "POST", body: "{}" });
       currentUser = null;
+      pendingMandatoryQueue = [];
+      closeAfterBuyModal(true);
       renderAuthState();
       showToast("Đã đăng xuất an toàn.");
       switchPane("products");
@@ -1715,101 +1727,167 @@
       if (val) copyText(val);
     }
 
-    function openAfterBuyOrderById(kind, orderId) {
-      const o = kind === "partner" ? partnerOrdersById[orderId] : webOrdersById[orderId];
-      if (o) openAfterBuyModalFromOrder(kind, o);
+    function resolveFieldsForOrder(order) {
+      if (Array.isArray(order.fields) && order.fields.length) return order.fields;
+      if (Array.isArray(order.input_request_fields) && order.input_request_fields.length) return order.input_request_fields;
+      const fm = order.form_mode || "email_only";
+      if (fm === "mail_pass_2fa") return ["email", "password", "authenticator"];
+      if (fm === "email_pass") return ["email", "password"];
+      if (fm === "authenticator_only") return ["authenticator"];
+      if (fm === "custom_note") return ["custom_note"];
+      return ["email"];
     }
 
-    function openAfterBuyModalFromOrder(kind, order) {
-      activeAfterBuyCtx = { kind, order };
-      const fm = order.form_mode || "email_only";
+    function openAfterBuyOrderById(kind, orderId) {
+      const o = kind === "partner" ? partnerOrdersById[orderId] : webOrdersById[orderId];
+      if (o) openAfterBuyModalFromOrder(kind, o, !!o.input_request_required);
+    }
+
+    function openAfterBuyModalFromOrder(kind, order, mandatory = false) {
+      const fields = resolveFieldsForOrder(order);
+      activeAfterBuyCtx = { kind, order, fields, mandatory: !!mandatory };
       const lbl = order.custom_field_label || "";
+      const adminNote = (order.note || order.input_request_note || "").trim();
+
       document.getElementById("abOrderCode").textContent = order.order_code || "--";
       document.getElementById("abProductName").textContent = order.product_name || order.plan_name || "--";
-      document.getElementById("abHintText").textContent = lbl || "Vui lòng điền thông tin bên dưới để hệ thống tiến hành xử lý đơn ngay.";
 
-      document.getElementById("abEmailWrap").style.display = fm === "email_only" ? "block" : "none";
-      document.getElementById("abCredsWrap").style.display = fm === "mail_pass_2fa" ? "block" : "none";
-      document.getElementById("abCustomWrap").style.display = fm === "custom_note" ? "block" : "none";
+      const isMand = !!mandatory;
+      document.getElementById("abMandatoryBadge").style.display = isMand ? "inline-flex" : "none";
+      document.getElementById("abCloseBtn").style.display = isMand ? "none" : "inline-flex";
+      document.getElementById("abSwitchAccountLink").style.display = isMand ? "block" : "none";
+      document.getElementById("abMandatoryBanner").style.display = isMand ? "block" : "none";
+      if (isMand) {
+        const totalMand = pendingMandatoryQueue.length;
+        document.getElementById("abQueueCounter").textContent = totalMand > 1 ? `(1 / ${totalMand})` : "";
+        document.getElementById("abMandatoryNoteText").textContent = adminNote || "Đơn hàng này được Admin yêu cầu bổ sung thông tin trước khi bạn tiếp tục.";
+      }
 
-      document.getElementById("abEmailInput").value = "";
+      document.getElementById("abHintText").textContent = adminNote || lbl || "Vui lòng điền đầy đủ thông tin bên dưới để hệ thống tiến hành xử lý ngay.";
+
+      const hasEmail = fields.includes("email");
+      const hasPass = fields.includes("password");
+      const hasAuth = fields.includes("authenticator");
+      const hasBackup = fields.includes("backup_codes");
+      const hasCustom = fields.includes("custom_note");
+
+      document.getElementById("abQuickPasteWrap").style.display = (hasEmail && hasPass) ? "block" : "none";
+      document.getElementById("abQuickPasteHint").textContent = hasAuth ? "Email | Mật khẩu | Authenticator" : "Email | Mật khẩu";
+      document.getElementById("abEmailWrap").style.display = hasEmail ? "block" : "none";
+      document.getElementById("abPassWrap").style.display = hasPass ? "block" : "none";
+      document.getElementById("abAuthWrap").style.display = hasAuth ? "block" : "none";
+      document.getElementById("abBackupWrap").style.display = hasBackup ? "block" : "none";
+      document.getElementById("abCustomWrap").style.display = hasCustom ? "block" : "none";
+
       document.getElementById("abQuickPaste").value = "";
-      document.getElementById("abCredEmail").value = "";
-      document.getElementById("abCredPass").value = "";
-      document.getElementById("abCred2fa").value = "";
+      document.getElementById("abEmailInput").value = "";
+      document.getElementById("abPassInput").value = "";
+      document.getElementById("abAuthInput").value = "";
+      document.getElementById("abBackupInput").value = "";
       document.getElementById("abCustomInput").value = "";
 
-      if (fm === "email_only") document.getElementById("abEmailLabel").textContent = lbl || "Địa chỉ Email cần kích hoạt";
-      if (fm === "custom_note") document.getElementById("abCustomLabel").textContent = lbl || "Thông tin theo yêu cầu";
+      if (hasEmail) document.getElementById("abEmailLabel").textContent = (!hasPass && !hasAuth && lbl) ? lbl : "Địa chỉ Email";
+      if (hasCustom) document.getElementById("abCustomLabel").textContent = (fields.length === 1 && lbl) ? lbl : "Ghi chú / Thông tin theo yêu cầu";
 
       document.getElementById("afterBuyInputModal").classList.add("open");
     }
 
-    function closeAfterBuyModal() {
+    function closeAfterBuyModal(force = false) {
+      if (!force && activeAfterBuyCtx?.mandatory) {
+        return showToast("Vui lòng nhập đầy đủ thông tin đơn hàng theo yêu cầu của Admin!");
+      }
       document.getElementById("afterBuyInputModal").classList.remove("open");
       activeAfterBuyCtx = null;
+    }
+
+    function enforceMandatoryInputModal() {
+      if (!currentUser || !pendingMandatoryQueue.length) return;
+      const next = pendingMandatoryQueue[0];
+      const normKind = next.kind === "partner" ? "partner" : "activation";
+      const curId = activeAfterBuyCtx?.order?.order_id || activeAfterBuyCtx?.order?.id;
+      if (document.getElementById("afterBuyInputModal").classList.contains("open") && curId === next.order_id) {
+        return;
+      }
+      openAfterBuyModalFromOrder(normKind, next, true);
     }
 
     function parseAfterBuyQuickPaste(val) {
       if (!val || !val.includes("|")) return;
       const parts = val.split("|").map(s => s.trim());
-      if (parts[0]) document.getElementById("abCredEmail").value = parts[0];
-      if (parts[1]) document.getElementById("abCredPass").value = parts[1];
-      if (parts.length >= 3) document.getElementById("abCred2fa").value = parts.slice(2).join(" | ").trim();
+      if (parts[0]) document.getElementById("abEmailInput").value = parts[0];
+      if (parts[1]) document.getElementById("abPassInput").value = parts[1];
+      if (parts.length >= 3) document.getElementById("abAuthInput").value = parts.slice(2).join(" | ").trim();
     }
 
     async function submitAfterBuyOrderInput() {
       if (!activeAfterBuyCtx) return;
-      const { kind, order } = activeAfterBuyCtx;
-      const fm = order.form_mode || "email_only";
+      const { kind, order, fields } = activeAfterBuyCtx;
+      const orderId = order.id || order.order_id;
       const btn = document.getElementById("abSubmitBtn");
+
+      const emailVal = document.getElementById("abEmailInput").value.trim();
+      const passVal = document.getElementById("abPassInput").value.trim();
+      const authVal = document.getElementById("abAuthInput").value.trim();
+      const backupRaw = document.getElementById("abBackupInput").value.trim();
+      const customVal = document.getElementById("abCustomInput").value.trim();
+
+      if (fields.includes("email") && !emailVal) return showToast("Vui lòng nhập địa chỉ Email!");
+      if (fields.includes("password") && !passVal) return showToast("Vui lòng nhập Mật khẩu!");
+      if (fields.includes("authenticator") && !authVal) return showToast("Vui lòng nhập Mã Authenticator / 2FA!");
+      if (fields.includes("backup_codes") && !backupRaw) return showToast("Vui lòng nhập Mã dự phòng (Backup Codes)!");
+      if (fields.includes("custom_note") && !customVal) return showToast("Vui lòng nhập thông tin ghi chú!");
+
+      const backupArr = backupRaw ? backupRaw.split(/[,\n;]+/).map(s => s.trim()).filter(Boolean) : null;
 
       let body = {};
       if (kind === "partner") {
-        let customerEmail = null;
-        let customerInput = null;
-        if (fm === "email_only") {
-          customerEmail = document.getElementById("abEmailInput").value.trim();
-          if (!customerEmail) return showToast("Vui lòng nhập Email!");
-        } else if (fm === "mail_pass_2fa") {
-          const mail = document.getElementById("abCredEmail").value.trim();
-          const pass = document.getElementById("abCredPass").value.trim();
-          const twoFa = document.getElementById("abCred2fa").value.trim();
-          if (!mail || !pass) return showToast("Vui lòng nhập Email và Mật khẩu!");
-          customerInput = twoFa ? `${mail} | ${pass} | ${twoFa}` : `${mail} | ${pass}`;
+        let legacyCombined = null;
+        if (!fields.length || (fields.length === 1 && fields[0] === "email")) {
+          legacyCombined = null;
+        } else if (fields.length === 1 && fields[0] === "custom_note") {
+          legacyCombined = customVal;
         } else {
-          customerInput = document.getElementById("abCustomInput").value.trim();
-          if (!customerInput) return showToast("Vui lòng nhập thông tin theo yêu cầu!");
+          const segs = [];
+          if (emailVal) segs.push(emailVal);
+          if (passVal) segs.push(passVal);
+          if (authVal) segs.push(authVal);
+          if (customVal) segs.push(customVal);
+          legacyCombined = segs.join(" | ");
         }
-        body = { customer_email: customerEmail, customer_input: customerInput };
+        body = {
+          customer_email: emailVal || null,
+          customer_input: legacyCombined,
+          email: emailVal || null,
+          password: passVal || null,
+          authenticator: authVal || null,
+          two_fa_secret: authVal || null,
+          backup_codes: backupArr,
+          custom_input: customVal || null
+        };
       } else {
-        if (fm === "email_only") {
-          const mail = document.getElementById("abEmailInput").value.trim();
-          if (!mail) return showToast("Vui lòng nhập Email!");
-          body = { email: mail };
-        } else if (fm === "mail_pass_2fa") {
-          const email = document.getElementById("abCredEmail").value.trim();
-          const password = document.getElementById("abCredPass").value.trim();
-          const two_fa_secret = document.getElementById("abCred2fa").value.trim();
-          if (!email || !password || !two_fa_secret) return showToast("Vui lòng nhập đủ Email, Mật khẩu và Khóa 2FA 32 ký tự!");
-          body = { email, password, two_fa_secret };
-        } else {
-          const custom_input = document.getElementById("abCustomInput").value.trim();
-          if (!custom_input) return showToast("Vui lòng nhập thông tin theo yêu cầu!");
-          body = { custom_input };
-        }
+        body = {
+          email: emailVal,
+          password: passVal,
+          two_fa_secret: authVal,
+          authenticator: authVal || null,
+          backup_codes: backupArr,
+          custom_input: customVal || null
+        };
       }
 
       btn.disabled = true;
       const endpoint = kind === "partner"
-        ? `/api/v1/web/partner-orders/${order.id}/submit-input`
-        : `/api/v1/web/orders/${order.id}/submit-input`;
+        ? `/api/v1/web/partner-orders/${orderId}/submit-input`
+        : `/api/v1/web/orders/${orderId}/submit-input`;
       const json = await webApi(endpoint, { method: "POST", body: JSON.stringify(body) });
       btn.disabled = false;
 
       if (!json.success) return showToast(json.message || "Không thể gửi thông tin");
       showToast(json.message || "Đã gửi thông tin thành công!");
-      closeAfterBuyModal();
+
+      pendingMandatoryQueue = pendingMandatoryQueue.filter(q => q.order_id !== orderId);
+      closeAfterBuyModal(true);
+      await loadMe();
       loadMyOrders();
       loadMyPartnerOrders();
     }
@@ -1838,9 +1916,12 @@
           `;
         }).join("");
         const awaitHtml = o.awaiting_customer_input
-          ? `<div style="margin-top:8px;padding:10px 12px;border-radius:10px;background:#eff6ff;border:1px solid #bfdbfe;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-               <span style="font-size:0.82rem;color:#1e3a8a;"><i class="bx bx-edit-alt"></i> Đơn đã thanh toán — đang chờ bạn gửi thông tin xử lý.</span>
-               <button class="btn btn-primary" onclick="openAfterBuyOrderById('partner', '${o.id}')"><i class="bx bx-send"></i> Gửi thông tin ngay</button>
+          ? `<div style="margin-top:8px;padding:10px 12px;border-radius:10px;background:${o.input_request_required ? '#fef2f2' : '#eff6ff'};border:1px solid ${o.input_request_required ? '#fecaca' : '#bfdbfe'};display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+               <span style="font-size:0.82rem;color:${o.input_request_required ? '#991b1b' : '#1e3a8a'};">
+                 <i class="bx ${o.input_request_required ? 'bx-error-circle' : 'bx-edit-alt'}"></i>
+                 ${o.input_request_required ? '<b>Yêu cầu từ Admin:</b> ' + esc(o.input_request_note || 'Vui lòng gửi thông tin xử lý đơn hàng ngay.') : 'Đơn đã thanh toán — đang chờ bạn gửi thông tin xử lý.'}
+               </span>
+               <button class="btn ${o.input_request_required ? 'btn-danger' : 'btn-primary'}" onclick="openAfterBuyOrderById('partner', '${o.id}')"><i class="bx bx-send"></i> Nhập thông tin ngay</button>
              </div>`
           : "";
         const pendingNote = (o.status === "PENDING" && !o.awaiting_customer_input)
@@ -1879,7 +1960,9 @@
           return;
         }
         currentUser = json.data.user;
+        pendingMandatoryQueue = Array.isArray(json.data.pending_input_requests) ? json.data.pending_input_requests : [];
         renderAuthState();
+        enforceMandatoryInputModal();
 
         const sum = json.data.referral_summary;
         const refUrl = json.data.referral_url;
@@ -2115,9 +2198,12 @@
              </div>`
           : "";
         const awaitHtml = o.awaiting_customer_input
-          ? `<div style="margin-top:8px;padding:10px 12px;border-radius:10px;background:#eff6ff;border:1px solid #bfdbfe;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-               <span style="font-size:0.82rem;color:#1e3a8a;"><i class="bx bx-edit-alt"></i> Đơn đã thanh toán — đang chờ bạn gửi thông tin kích hoạt.</span>
-               <button class="btn btn-primary" onclick="openAfterBuyOrderById('activation', '${o.id}')"><i class="bx bx-send"></i> Gửi thông tin ngay</button>
+          ? `<div style="margin-top:8px;padding:10px 12px;border-radius:10px;background:${o.input_request_required ? '#fef2f2' : '#eff6ff'};border:1px solid ${o.input_request_required ? '#fecaca' : '#bfdbfe'};display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+               <span style="font-size:0.82rem;color:${o.input_request_required ? '#991b1b' : '#1e3a8a'};">
+                 <i class="bx ${o.input_request_required ? 'bx-error-circle' : 'bx-edit-alt'}"></i>
+                 ${o.input_request_required ? '<b>Yêu cầu từ Admin:</b> ' + esc(o.input_request_note || 'Vui lòng gửi thông tin kích hoạt ngay.') : 'Đơn đã thanh toán — đang chờ bạn gửi thông tin kích hoạt.'}
+               </span>
+               <button class="btn ${o.input_request_required ? 'btn-danger' : 'btn-primary'}" onclick="openAfterBuyOrderById('activation', '${o.id}')"><i class="bx bx-send"></i> Nhập thông tin ngay</button>
              </div>`
           : "";
         const imgHtml = o.delivery_image_url
@@ -2231,6 +2317,13 @@
         </div>
       `).join("");
     }
+
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && activeAfterBuyCtx?.mandatory) {
+        ev.preventDefault();
+        showToast("Vui lòng hoàn tất nhập thông tin đơn hàng theo yêu cầu của Admin!");
+      }
+    });
 
     // Boot
     (async () => {

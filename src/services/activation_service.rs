@@ -5,7 +5,10 @@ use uuid::Uuid;
 use crate::{
     crypto::CryptoService,
     domain::{
-        activation_order::{ActivationOrder, NormalizedCredentials},
+        activation_order::{
+            ActivationOrder, NormalizedCredentials, parse_input_request_fields,
+            validate_and_format_requested_input,
+        },
         gemini_plan::GeminiPlan,
         user::User,
     },
@@ -37,6 +40,10 @@ pub struct AdminOrderView {
     pub credentials_formatted: String,
     pub status: String,
     pub awaiting_customer_input: bool,
+    pub input_request_mode: String,
+    pub input_request_fields: Vec<String>,
+    pub input_request_note: String,
+    pub input_request_required: bool,
     pub delivery_image_url: String,
     pub admin_note: Option<String>,
     pub external_job_id: Option<i64>,
@@ -216,7 +223,7 @@ impl ActivationService {
         })
     }
 
-    /// Submit deferred form input AFTER purchase for an `after_buy` Server 1 order.
+    /// Submit deferred form input AFTER purchase or fulfill an Admin-requested input prompt for a Server 1 order.
     #[allow(clippy::too_many_arguments)]
     pub async fn submit_after_buy_input_for_user(
         &self,
@@ -237,9 +244,9 @@ impl ActivationService {
                 "Bạn không có quyền cập nhật đơn hàng này.".to_string(),
             ));
         }
-        if existing.status != "PENDING" || !existing.awaiting_customer_input {
+        if existing.status == "REFUNDED" || !existing.awaiting_customer_input {
             return Err(AppError::Conflict(
-                "Đơn hàng này đã nhận thông tin hoặc đã hoàn tất.".to_string(),
+                "Đơn hàng này đã nhận thông tin hoặc đã hoàn tiền.".to_string(),
             ));
         }
 
@@ -247,14 +254,35 @@ impl ActivationService {
             .await?
             .ok_or_else(|| AppError::NotFound("Không tìm thấy gói dịch vụ.".to_string()))?;
 
-        let normalized = NormalizedCredentials::build_for_form_mode(
-            &plan.form_mode,
-            email,
-            password,
-            two_fa_raw,
-            backup_codes,
-            custom_input,
-        )?;
+        let custom_req_fields = parse_input_request_fields(&existing.input_request_fields);
+        let normalized = if !custom_req_fields.is_empty() {
+            let validated = validate_and_format_requested_input(
+                &custom_req_fields,
+                email,
+                password,
+                two_fa_raw,
+                backup_codes,
+                custom_input.unwrap_or(""),
+            )?;
+            NormalizedCredentials {
+                email: validated.summary_email.unwrap_or_default(),
+                password: String::new(),
+                two_fa_secret: String::new(),
+                two_fa_compact_upper: String::new(),
+                backup_codes: Vec::new(),
+                formatted_line: validated.formatted_line,
+                gmail_masked: validated.masked_preview,
+            }
+        } else {
+            NormalizedCredentials::build_for_form_mode(
+                &plan.form_mode,
+                email,
+                password,
+                two_fa_raw,
+                backup_codes,
+                custom_input,
+            )?
+        };
         let (ciphertext, nonce) = self.crypto.encrypt(&normalized.formatted_line)?;
         let updated = activation_repo::update_order_customer_input(
             &self.pool,
@@ -353,6 +381,10 @@ impl ActivationService {
                 credentials_formatted: decrypted,
                 status: order.status,
                 awaiting_customer_input: order.awaiting_customer_input,
+                input_request_mode: order.input_request_mode,
+                input_request_fields: parse_input_request_fields(&order.input_request_fields),
+                input_request_note: order.input_request_note,
+                input_request_required: order.input_request_required,
                 delivery_image_url: order.delivery_image_url,
                 admin_note: order.admin_note,
                 external_job_id: order.external_job_id,

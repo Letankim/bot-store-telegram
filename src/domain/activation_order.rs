@@ -19,6 +19,10 @@ pub struct ActivationOrder {
     pub nonce: Vec<u8>,
     pub status: String,
     pub awaiting_customer_input: bool,
+    pub input_request_mode: String,
+    pub input_request_fields: String,
+    pub input_request_note: String,
+    pub input_request_required: bool,
     pub delivery_image_url: String,
     pub admin_note: Option<String>,
     pub external_job_id: Option<i64>,
@@ -265,6 +269,252 @@ pub fn mask_gmail(email: &str) -> String {
     }
 }
 
+pub const ALLOWED_INPUT_REQUEST_FIELDS: &[&str] = &[
+    "email",
+    "password",
+    "authenticator",
+    "backup_codes",
+    "custom_note",
+];
+
+fn normalize_field_alias(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "email" | "mail" | "gmail" => Some("email"),
+        "password" | "pass" | "mat_khau" => Some("password"),
+        "authenticator" | "2fa" | "two_fa" | "otp" | "totp" => Some("authenticator"),
+        "backup_codes" | "backup" | "ma_du_phong" => Some("backup_codes"),
+        "custom_note" | "note" | "ghi_chu" => Some("custom_note"),
+        _ => None,
+    }
+}
+
+/// Resolve canonical `(mode, ordered_fields, csv_fields)` from either explicit checkboxes (`fields`)
+/// or preset `form_mode`. Reused identically by Server 1 and Server 2/3 orders.
+pub fn normalize_input_request_config(
+    mode: Option<&str>,
+    fields: Option<&[String]>,
+) -> Result<(String, Vec<String>, String), AppError> {
+    let mut selected: Vec<String> = Vec::new();
+
+    if let Some(raw_list) = fields {
+        if !raw_list.is_empty() {
+            let mut parsed: Vec<&'static str> = Vec::new();
+            for item in raw_list {
+                let canon = normalize_field_alias(item).ok_or_else(|| {
+                    AppError::Validation(format!("Trường thông tin '{item}' không được hỗ trợ."))
+                })?;
+                if !parsed.contains(&canon) {
+                    parsed.push(canon);
+                }
+            }
+            for &canon in ALLOWED_INPUT_REQUEST_FIELDS {
+                if parsed.contains(&canon) {
+                    selected.push(canon.to_string());
+                }
+            }
+        }
+    }
+
+    if selected.is_empty() {
+        let preset_mode = mode.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("mail_pass_2fa");
+        selected = match preset_mode {
+            "mail_pass_2fa" => vec!["email".into(), "password".into(), "authenticator".into()],
+            "email_pass" => vec!["email".into(), "password".into()],
+            "email_only" => vec!["email".into()],
+            "authenticator_only" => vec!["authenticator".into()],
+            "custom_note" => vec!["custom_note".into()],
+            other => {
+                return Err(AppError::Validation(format!(
+                    "Chế độ form '{other}' không hợp lệ. Vui lòng chọn ít nhất 1 trường nhập."
+                )));
+            }
+        };
+    }
+
+    let derived_mode = match selected
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["email", "password", "authenticator"] => "mail_pass_2fa",
+        ["email", "password"] => "email_pass",
+        ["email"] => "email_only",
+        ["authenticator"] => "authenticator_only",
+        ["custom_note"] => "custom_note",
+        _ => "custom_fields",
+    };
+
+    let csv = selected.join(",");
+    Ok((derived_mode.to_string(), selected, csv))
+}
+
+pub fn parse_input_request_fields(csv: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(canon) = normalize_field_alias(part) {
+            if !out.iter().any(|x| x == canon) {
+                out.push(canon.to_string());
+            }
+        }
+    }
+    out
+}
+
+pub fn describe_requested_fields_vi(fields: &[String]) -> String {
+    fields
+        .iter()
+        .map(|f| match f.as_str() {
+            "email" => "Email",
+            "password" => "Mật khẩu",
+            "authenticator" => "Mã Authenticator / 2FA",
+            "backup_codes" => "Mã dự phòng (Backup Codes)",
+            "custom_note" => "Ghi chú thêm",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedRequestedInput {
+    pub formatted_line: String,
+    pub summary_email: Option<String>,
+    pub masked_preview: String,
+}
+
+/// Validate and format customer submission strictly against the Admin-selected `fields`.
+pub fn validate_and_format_requested_input(
+    fields: &[String],
+    email: &str,
+    password: &str,
+    authenticator: &str,
+    backup_codes: Option<&[String]>,
+    custom_note: &str,
+) -> Result<ValidatedRequestedInput, AppError> {
+    if fields.is_empty() {
+        return Err(AppError::Validation(
+            "Đơn hàng chưa cấu hình trường thông tin cần nhập.".to_string(),
+        ));
+    }
+
+    let mut segments: Vec<String> = Vec::new();
+    let mut summary_email: Option<String> = None;
+
+    for field in fields {
+        match field.as_str() {
+            "email" => {
+                let email_clean = email.trim().to_lowercase();
+                let valid = email_clean.len() >= 5
+                    && email_clean.len() <= 250
+                    && !email_clean.contains(char::is_whitespace)
+                    && !email_clean.contains('|')
+                    && email_clean
+                        .split_once('@')
+                        .map(|(l, d)| {
+                            !l.is_empty()
+                                && d.contains('.')
+                                && !d.starts_with('.')
+                                && !d.ends_with('.')
+                        })
+                        .unwrap_or(false);
+                if !valid {
+                    return Err(AppError::Validation(
+                        "Vui lòng nhập địa chỉ Email hợp lệ (ví dụ: tenban@gmail.com).".to_string(),
+                    ));
+                }
+                summary_email = Some(email_clean.clone());
+                segments.push(email_clean);
+            }
+            "password" => {
+                let pass_clean = password.trim();
+                if pass_clean.is_empty() || pass_clean.chars().count() > 200 || pass_clean.contains('|') {
+                    return Err(AppError::Validation(
+                        "Vui lòng nhập Mật khẩu hợp lệ (không để trống và không chứa ký tự '|').".to_string(),
+                    ));
+                }
+                segments.push(pass_clean.to_string());
+            }
+            "authenticator" => {
+                let raw_auth = authenticator.trim();
+                let compact: String = raw_auth
+                    .chars()
+                    .filter(|c| !c.is_whitespace() && *c != '-')
+                    .collect();
+                if compact.len() < 4 || compact.len() > 128 || raw_auth.contains('|') {
+                    return Err(AppError::Validation(
+                        "Vui lòng nhập Mã Authenticator (6 số OTP hoặc khóa thiết lập 2FA 16–32 ký tự).".to_string(),
+                    ));
+                }
+                let compact_lower = compact.to_ascii_lowercase();
+                let is_base32_key = compact_lower.len() >= 16
+                    && compact_lower
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || ('2'..='7').contains(&c));
+                let formatted_auth = if is_base32_key {
+                    compact_lower
+                        .as_bytes()
+                        .chunks(4)
+                        .map(|ch| String::from_utf8_lossy(ch).into_owned())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                } else {
+                    raw_auth.to_string()
+                };
+                segments.push(formatted_auth);
+            }
+            "backup_codes" => {
+                let joined = backup_codes
+                    .map(|v| {
+                        v.iter()
+                            .map(String::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default();
+                let clean = joined.trim();
+                if clean.is_empty() || clean.chars().count() > 250 || clean.contains('|') {
+                    return Err(AppError::Validation(
+                        "Vui lòng nhập Mã dự phòng (Backup Codes), mỗi mã cách nhau bằng dấu phẩy.".to_string(),
+                    ));
+                }
+                segments.push(clean.to_string());
+            }
+            "custom_note" => {
+                let clean = custom_note.trim();
+                if clean.is_empty() || clean.chars().count() > 1000 {
+                    return Err(AppError::Validation(
+                        "Vui lòng nhập thông tin ghi chú theo yêu cầu của Admin (tối đa 1000 ký tự).".to_string(),
+                    ));
+                }
+                if fields.len() == 1 {
+                    segments.push(clean.to_string());
+                } else {
+                    segments.push(format!("Ghi chú: {clean}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let formatted_line = segments.join(" | ");
+    let masked_preview = if let Some(ref em) = summary_email {
+        mask_gmail(em)
+    } else if fields.iter().any(|f| f == "authenticator") {
+        "Đã gửi Authenticator".to_string()
+    } else {
+        "Đã gửi thông tin".to_string()
+    };
+
+    Ok(ValidatedRequestedInput {
+        formatted_line,
+        summary_email,
+        masked_preview,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +584,110 @@ mod tests {
         let direct =
             NormalizedCredentials::build_for_form_mode("none", "", "", "", None, None).unwrap();
         assert_eq!(direct.gmail_masked, "Mua trực tiếp");
+    }
+
+    #[test]
+    fn test_normalize_input_request_config_presets_and_custom() {
+        let (mode, fields, csv) = normalize_input_request_config(
+            None,
+            Some(&[
+                "authenticator".to_string(),
+                "email".to_string(),
+                "password".to_string(),
+                "email".to_string(),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(mode, "mail_pass_2fa");
+        assert_eq!(fields, vec!["email", "password", "authenticator"]);
+        assert_eq!(csv, "email,password,authenticator");
+
+        let (mode2, fields2, csv2) =
+            normalize_input_request_config(Some("email_pass"), None).unwrap();
+        assert_eq!(mode2, "email_pass");
+        assert_eq!(fields2, vec!["email", "password"]);
+        assert_eq!(csv2, "email,password");
+
+        let (mode3, fields3, csv3) = normalize_input_request_config(
+            None,
+            Some(&["email".to_string(), "authenticator".to_string()]),
+        )
+        .unwrap();
+        assert_eq!(mode3, "custom_fields");
+        assert_eq!(fields3, vec!["email", "authenticator"]);
+        assert_eq!(csv3, "email,authenticator");
+
+        assert!(normalize_input_request_config(Some("unknown"), None).is_err());
+        assert!(
+            normalize_input_request_config(None, Some(&["bad_field".to_string()])).is_err()
+        );
+    }
+
+    #[test]
+    fn test_validate_and_format_requested_input_variants() {
+        let fields = vec![
+            "email".to_string(),
+            "password".to_string(),
+            "authenticator".to_string(),
+        ];
+        // Accepts 32-char Base32 2FA key
+        let res_key = validate_and_format_requested_input(
+            &fields,
+            "User@Gmail.com",
+            "MyPass123",
+            "YDWXXCPO4Q4QZYE5FDPTTI3WUNGLMGGL",
+            None,
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            res_key.formatted_line,
+            "user@gmail.com | MyPass123 | ydwx xcpo 4q4q zye5 fdpt ti3w ungl mggl"
+        );
+        assert_eq!(res_key.summary_email.as_deref(), Some("user@gmail.com"));
+
+        // Accepts 6-digit Authenticator OTP too
+        let res_otp = validate_and_format_requested_input(
+            &fields,
+            "user@gmail.com",
+            "MyPass123",
+            "482910",
+            None,
+            "",
+        )
+        .unwrap();
+        assert_eq!(res_otp.formatted_line, "user@gmail.com | MyPass123 | 482910");
+
+        // Email + password only
+        let ep = validate_and_format_requested_input(
+            &["email".into(), "password".into()],
+            "a@b.com",
+            "secret",
+            "",
+            None,
+            "",
+        )
+        .unwrap();
+        assert_eq!(ep.formatted_line, "a@b.com | secret");
+
+        // Rejects invalid email or missing password
+        assert!(validate_and_format_requested_input(
+            &["email".into(), "password".into()],
+            "not-an-email",
+            "secret",
+            "",
+            None,
+            "",
+        )
+        .is_err());
+        assert!(validate_and_format_requested_input(
+            &["email".into(), "password".into()],
+            "a@b.com",
+            "  ",
+            "",
+            None,
+            "",
+        )
+        .is_err());
     }
 }

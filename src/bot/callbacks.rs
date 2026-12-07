@@ -10,8 +10,12 @@ use crate::{
         },
         keyboards, messages,
     },
-    domain::{partner_shop::PartnerProduct, wallet::format_vnd},
-    repo::{partner_repo, plan_repo, settings_repo, user_repo, wallet_repo},
+    domain::{
+        activation_order::{describe_requested_fields_vi, parse_input_request_fields},
+        partner_shop::PartnerProduct,
+        wallet::format_vnd,
+    },
+    repo::{activation_repo, partner_repo, plan_repo, settings_repo, user_repo, wallet_repo},
     services::{partner_shop_service, payos_service::CheckPaymentStatus},
     state::SharedState,
 };
@@ -982,6 +986,120 @@ pub async fn handle_callback(
                     .await?;
             }
         }
+        return Ok(());
+    }
+
+    if let Some(rest) = data.strip_prefix("reqinp:") {
+        let mut segs = rest.splitn(2, ':');
+        let kind = segs.next().unwrap_or("");
+        let Ok(order_id) = segs.next().unwrap_or("").parse::<Uuid>() else {
+            return Ok(());
+        };
+        let Ok(Some(user)) = user_repo::find_by_telegram_id(&state.pool, telegram_id).await else {
+            bot.send_message(chat_id, "⚠️ Vui lòng bấm /start trước để sử dụng.")
+                .await?;
+            return Ok(());
+        };
+
+        let sample_for_fields = |fields: &[String]| -> String {
+            fields
+                .iter()
+                .map(|f| match f.as_str() {
+                    "email" => "tenban@gmail.com",
+                    "password" => "mat_khau",
+                    "authenticator" => "ma_authenticator_hoac_2fa",
+                    "backup_codes" => "12345678,87654321",
+                    "custom_note" => "ghi_chu_them",
+                    _ => "thong_tin",
+                })
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+
+        if kind == "s1" {
+            let Ok(Some(order)) = activation_repo::find_by_id(&state.pool, order_id).await else {
+                bot.send_message(chat_id, "⚠️ Không tìm thấy đơn hàng này.").await?;
+                return Ok(());
+            };
+            if order.user_id != user.id || order.status == "REFUNDED" || !order.awaiting_customer_input {
+                bot.send_message(chat_id, "ℹ️ Đơn hàng này đã hoàn tất bổ sung thông tin hoặc không còn chờ nhập.")
+                    .await?;
+                return Ok(());
+            }
+            state
+                .awaiting_activation_order_input
+                .write()
+                .await
+                .insert(telegram_id, (order.id, order.plan_id));
+            let mut fields = parse_input_request_fields(&order.input_request_fields);
+            if fields.is_empty() {
+                fields = vec!["email".into(), "password".into(), "authenticator".into()];
+            }
+            let fields_vi = describe_requested_fields_vi(&fields);
+            let sample = sample_for_fields(&fields);
+            let note_line = if order.input_request_note.trim().is_empty() {
+                String::new()
+            } else {
+                format!("\n📝 <b>Ghi chú từ Admin:</b> <i>{}</i>", messages::escape_html(&order.input_request_note))
+            };
+            bot.send_message(
+                chat_id,
+                format!(
+                    "📝 <b>NHẬP THÔNG TIN ĐƠN #<code>{}</code></b>\n\n\
+                     • Trường cần gửi: <b>{}</b>{}\n\n\
+                     👉 Hãy nhắn trả lời ngay tại đây theo đúng mẫu:\n<code>{}</code>",
+                    messages::escape_html(&order.order_code),
+                    messages::escape_html(&fields_vi),
+                    note_line,
+                    messages::escape_html(&sample),
+                ),
+            )
+            .parse_mode(ParseMode::Html)
+            .reply_markup(keyboards::back_to_home_keyboard())
+            .await?;
+        } else if kind == "sp" {
+            let Ok(Some(order)) = partner_repo::find_order_by_id(&state.pool, order_id).await else {
+                bot.send_message(chat_id, "⚠️ Không tìm thấy đơn hàng này.").await?;
+                return Ok(());
+            };
+            if order.user_id != user.id || order.status == "REFUNDED" || !order.awaiting_customer_input {
+                bot.send_message(chat_id, "ℹ️ Đơn hàng này đã hoàn tất bổ sung thông tin hoặc không còn chờ nhập.")
+                    .await?;
+                return Ok(());
+            }
+            state
+                .awaiting_partner_order_input
+                .write()
+                .await
+                .insert(telegram_id, (order.id, order.partner_product_id));
+            let mut fields = parse_input_request_fields(&order.input_request_fields);
+            if fields.is_empty() {
+                fields = vec!["email".into(), "password".into(), "authenticator".into()];
+            }
+            let fields_vi = describe_requested_fields_vi(&fields);
+            let sample = sample_for_fields(&fields);
+            let note_line = if order.input_request_note.trim().is_empty() {
+                String::new()
+            } else {
+                format!("\n📝 <b>Ghi chú từ Admin:</b> <i>{}</i>", messages::escape_html(&order.input_request_note))
+            };
+            bot.send_message(
+                chat_id,
+                format!(
+                    "📝 <b>NHẬP THÔNG TIN ĐƠN #<code>{}</code></b>\n\n\
+                     • Trường cần gửi: <b>{}</b>{}\n\n\
+                     👉 Hãy nhắn trả lời ngay tại đây theo đúng mẫu:\n<code>{}</code>",
+                    messages::escape_html(&order.order_code),
+                    messages::escape_html(&fields_vi),
+                    note_line,
+                    messages::escape_html(&sample),
+                ),
+            )
+            .parse_mode(ParseMode::Html)
+            .reply_markup(keyboards::back_to_home_keyboard())
+            .await?;
+        }
+        return Ok(());
     }
 
     Ok(())
